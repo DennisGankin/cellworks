@@ -13,18 +13,21 @@ const G0 = 110, YG = G0 / 3.5e5, KS = 5, ETH_PER_GLC = 1.5;
 const KT = 1.85, PHI0 = .05, KN_GLC = 2.2, KN_ETH = .55, PHI_SUM = .55, E_MIN = .10, R_MIN = .10;
 const SL = { low: .05, mid: .10, high: .25 }, SL_NEXT = { mid: 'low', low: 'high', high: 'mid' }, SL_NAME = { low: 'low', mid: 'medium', high: 'high' };
 const IND_MAX = 64, DRY_T = 18, HEAT_T = 36, HEAT2_T = 30;
+/* cell states, cartoon palette: wall, cytosol light (a) and edge (b), base = colour of the colony mass in that zone */
 const ST = {
-  grow:   { wall: '#f2d58a', a: '#3fa0b4', b: '#1f5a6b', name: 'growing, fermenting glucose' },
-  starve: { wall: '#a89a74', a: '#2f5a70', b: '#1e3a4a', name: 'short of glucose, slowing down' },
-  shift:  { wall: '#e8b86a', a: '#7a6234', b: '#4a3a20', name: 'switching to respiration' },
-  resp:   { wall: '#d8b8ff', a: '#7a5ab0', b: '#45306e', name: 'respiring ethanol' },
-  quies:  { wall: '#e6f4ff', a: '#a8d4f5', b: '#5f93c4', name: 'quiescent (G0)' },
-  dead:   { wall: '#5d6470', a: '#3a3f4a', b: '#252a33', name: 'dead' },
+  grow:   { wall: '#ffe9a8', a: '#8be0ff', b: '#56c6f0', base: '#7fd3f2', name: 'growing, fermenting glucose' },
+  starve: { wall: '#f6ead0', a: '#d3eaf0', b: '#a9d2df', base: '#bcdde6', name: 'short of glucose, slowing down' },
+  shift:  { wall: '#ffe2a6', a: '#ffd889', b: '#ffb347', base: '#ffc86b', name: 'switching to respiration' },
+  resp:   { wall: '#ffe9a8', a: '#e2d3ff', b: '#b58bff', base: '#c9adff', name: 'respiring ethanol' },
+  quies:  { wall: '#ffffff', a: '#f1f7ff', b: '#cfe0f5', base: '#e2ecf8', name: 'quiescent (G0)' },
+  dead:   { wall: '#ddd7cb', a: '#c9c3b8', b: '#a8a196', base: '#bdb6aa', name: 'dead' },
 };
-const PIE = { R: '#d9c7a3', E: '#58b98a', S: '#ffd166', Q: '#5b6b85' };
-const PH = { lag: { col: '#94a3b8', short: 'lag', name: 'Lag phase' }, log: { col: '#7ee787', short: 'log', name: 'Exponential (log) phase' },
-  diauxic: { col: '#ffb347', short: 'shift', name: 'Diauxic shift' }, post: { col: '#c9a0ff', short: 'post-diauxic', name: 'Post-diauxic growth' },
-  stat: { col: '#7fb8e8', short: 'stationary', name: 'Stationary phase' } };
+const PIE = { R: '#e9b872', E: '#3ecf8e', S: '#ffd54a', Q: '#cfd8dc' };
+const PH = { lag: { col: '#b0bec5', short: 'lag', name: 'Lag phase' }, log: { col: '#3ecf8e', short: 'log', name: 'Exponential (log) phase' },
+  diauxic: { col: '#ffb020', short: 'shift', name: 'Diauxic shift' }, post: { col: '#b58bff', short: 'post-diauxic', name: 'Post-diauxic growth' },
+  stat: { col: '#56c6f0', short: 'stationary', name: 'Stationary phase' } };
+const INK = CG.INK, C = D.C;
+const font = (c, px, wt) => { c.font = `${wt || 700} ${px}px ${CG.FONT}`; };
 let g, S, st = {};
 
 /* ---------------- helpers ---------------- */
@@ -46,17 +49,18 @@ function hash(i, j) { const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; re
 const lobe = a => 1 + .022 * Math.sin(7 * a + S.l1) + .013 * Math.sin(13 * a + S.l2) + .007 * Math.sin(29 * a);
 function colonyDiam(n) { n = Math.max(1, n); return n <= 256 ? 5.6 * Math.sqrt(n) : 89.6 * Math.pow(n / 256, .3); }
 function bacDiam(n) { return n < 300 ? 1.6 * Math.sqrt(n) : 27.7 * Math.pow(n / 300, .3); }
-/* Framing: S.E µm must fit the free part of the canvas (layout().view, i.e. not under the panels or the hint bar).
-   The world box is the whole canvas at zoom 1, and its centre (S.home) is chosen so that (0,0) sits in the middle of the view. */
+/* Framing: S.E µm must fit the free part of the canvas (layout().view, i.e. not under the cards or the HUD).
+   The engine maps the world box onto the canvas minus g.safe and centres the camera at (W/2, g.cy); the world box and its
+   centre (S.home) are chosen so that at zoom 1 the scale is min(view)/E and (0,0) sits in the middle of the view. */
 function aspF() { const V = layout().view, w = V.x1 - V.x0, h = V.y1 - V.y0, m = Math.min(w, h); return [w / m, h / m]; }   // how far the view reaches beyond E, per axis
 function setWorld() {
-  const V = layout().view, s = Math.min(V.x1 - V.x0, V.y1 - V.y0) / S.E;
-  const hx = (g.W / 2 - (V.x0 + V.x1) / 2) / s, hy = (g.H / 2 - (V.y0 + V.y1) / 2) / s;
-  g.world.w = g.W / s; g.world.h = g.H / s; g.world.x = hx - g.world.w / 2; g.world.y = hy - g.world.h / 2; S.home = [hx, hy];
+  const V = layout().view, s = Math.min(V.x1 - V.x0, V.y1 - V.y0) / S.E, Hf = Math.max(80, g.H - g.safe.top - g.safe.bottom);
+  const hx = (g.W / 2 - (V.x0 + V.x1) / 2) / s, hy = (g.cy - (V.y0 + V.y1) / 2) / s;
+  g.world.w = g.W / s; g.world.h = Hf / s; g.world.x = hx - g.world.w / 2; g.world.y = hy - g.world.h / 2; S.home = [hx, hy];
 }
-/* the agar station sits below the colony, but its label must stay above the panels */
+/* the agar station sits below the colony, but its label must stay above the purchase bar */
 function placeAgar() {
-  const L = layout(), s0 = g.scale / g.cam.z, lim = S.home[1] + (L.agarMax - g.H / 2) / s0, Rc = S.Rc;
+  const L = layout(), s0 = g.scale / g.cam.z, lim = S.home[1] + (L.agarMax - g.cy) / s0, Rc = S.Rc;
   st.agar.x = 0; st.agar.y = Math.max(Rc + 4 / s0, Math.min(Rc + (L.phone ? .16 : .14) * S.E, lim)); st.agar.r = Math.min(.04 * S.E, 18 / s0);
 }
 /* keep the camera on its home spot (so the view zooms out with the colony) until the player pans or zooms; the view button brings it back */
@@ -125,8 +129,8 @@ function nudge() {
   const b = best(['low', 'mid', 'high']);
   return b && b.v > lamPot() * 1.03 + 1e-4 ? advice() : null;
 }
-function say(s, txt) { g.floatText(s.x, s.y - 18 * g.px, txt, '#ff9a9a'); CG.sfx('bad'); }
-function afterAlloc() { S.stats.allocClicks++; const l = lam(); g.floatText(st.pS.x, st.pS.y - 26 * g.px, l > .005 ? 'doubling ' + hm(LN2 / l) : 'no growth', '#ffe9a8'); }
+function say(s, txt) { g.floatText(s.x, s.y - 18 * g.px, txt, '#ff5d73'); CG.sfx('bad'); }
+function afterAlloc() { S.stats.allocClicks++; const l = lam(); g.floatText(st.pS.x, st.pS.y - 26 * g.px, l > .005 ? 'doubling ' + hm(LN2 / l) : 'no growth', C.atp); }
 function clickR() {
   const a = alloc();
   if (a.R + .05 > rMax() + 1e-9) return say(st.pR, lv('SFP') ? 'Ribosomes at their maximum (40 %)' : 'Max 25 % — express SFP1 · IFH1 for more');
@@ -154,7 +158,7 @@ function newCell(o) {
   S.cells.push(c);
   c.station = g.addStation({ id: 'cell' + c.id, isCell: true, name: 'Cell', x: c.x, y: c.y, r: c.r, noLabel: true,
     ready: () => c.st === 'ready' || (c.founder && ((g.obj.i === 0 && !S.inspected) || (S.seek && !S.found && S.objT > 7))),
-    onClick: () => { if (c.founder) { S.inspected = true; if (S.seek && !S.found) { S.found = true; g.ring(c.x, c.y, '#f2d58a', c.r, c.r * 3, .8); } } if (c.st === 'ready') startBud(c, true); },
+    onClick: () => { if (c.founder) { S.inspected = true; if (S.seek && !S.found) { S.found = true; g.ring(c.x, c.y, C.membrane, c.r, c.r * 3, .8); } } if (c.st === 'ready') startBud(c, true); },
     info: () => cellInfo(c) });
   return c;
 }
@@ -164,7 +168,7 @@ function startBud(c, manual) {
   else if (n === 1) c.budA = c.scars[0] + (Math.random() < .5 ? -1 : 1) * U.rand(.42, .62);
   else c.budA = c.birth != null ? c.birth + U.rand(-.3, .3) : U.rand(TAU);
   c.st = 'bud'; c.bp = 0; S.stats.starts++;
-  if (manual) { S.stats.manual++; g.ring(c.x, c.y, '#ffe14d', c.r * .6, c.r * 1.7, .5); g.floatText(c.x, c.y - c.r - .5, 'START → bud', '#ffe14d'); }
+  if (manual) { S.stats.manual++; g.ring(c.x, c.y, '#ff9f43', c.r * .6, c.r * 1.7, .5); g.floatText(c.x, c.y - c.r - .5, 'START → bud', C.atp); }
   g.learn('c_budding');
 }
 function divide(c) {
@@ -172,7 +176,7 @@ function divide(c) {
   c.scars.push(c.budA); c.st = 'G1'; c.p = 0; c.g1 = .2 * U.rand(.8, 1.25); c.r0 = c.r; c.rS = Math.min(3, 2.25 + .07 * c.scars.length);
   newCell({ x: b.x, y: b.y, r: b.r, r0: b.r, rS: 2.2, birth: c.budA + Math.PI, g1: .5 * U.rand(.8, 1.25) });
   S.N = S.cells.length; S.stats.divs++; carbonUse(1, 0);
-  g.ring(b.x, b.y, '#f2d58a', .3, 2.4, .6);
+  g.ring(b.x, b.y, C.membrane, .3, 2.4, .6);
   if (c.founder) { S.fd.scars = c.scars.length; checkFounder(c); }
 }
 function checkFounder(c) {
@@ -285,7 +289,7 @@ function updBac(dtH, dt) {
 function wake() {
   S.woken = true; S.wakeN = S.N; S.lagEnd = bioH() + 2;
   g.res.set('glc', G0); setPhase('lag'); S.stats.peakEth = Math.max(S.stats.peakEth, res('eth'));
-  g.ring(st.agar.x, st.agar.y, '#7CFC8A', st.agar.r, S.Rc * 1.4, 1.2);
+  g.ring(st.agar.x, st.agar.y, C.glucose, st.agar.r, S.Rc * 1.4, 1.2);
   g.banner({ title: 'Fresh glucose', text: 'Sugar soaks through the agar to the colony. Glucose switches Ras/PKA and TORC1 back on; cells burn their trehalose and glycogen to restart and leave G0 within an hour or two.', kind: 'good', dur: 8 });
 }
 function startDry() {
@@ -302,12 +306,12 @@ function sigCascade(steps, col, done) {
 function sigClick() {
   if (S.sigBusy) return;
   if (S.phase === 'diauxic' && !S.snf1) {
-    sigCascade(['Snf1-P (Thr210) — energy alarm', 'Mig1-P exported by Msn5', 'ADR1 · CAT8 · HAP4 derepressed'], '#ffcf5c', () => {
+    sigCascade(['Snf1-P (Thr210) — energy alarm', 'Mig1-P exported by Msn5', 'ADR1 · CAT8 · HAP4 derepressed'], C.atp, () => {
       S.snf1 = true; const n = S.N; S.price.HAP4 = nice(6 * n); S.price.ADR1 = nice(5 * n); S.price.CAT8 = nice(5 * n);
       g.learn('c_diauxic'); g.toast('Glucose repression lifted: <i>HAP4</i>, <i>ADR1</i> and <i>CAT8</i> programmes can now be expressed.', 'good');
     });
   } else if (S.phase === 'stat' && !S.rim15) {
-    sigCascade(['TORC1 · PKA · Sch9 off', 'Rim15 enters the nucleus', 'Msn2/4 · Gis1 → G0 genes'], '#7ee787', () => {
+    sigCascade(['TORC1 · PKA · Sch9 off', 'Rim15 enters the nucleus', 'Msn2/4 · Gis1 → G0 genes'], C.good, () => {
       S.rim15 = true; const n = S.N; S.price.TPS = nice(5 * n); S.price.GSY = nice(3 * n);
       g.learn('c_quiescence'); g.toast('Rim15 is active: <i>TPS1 · TPS2</i> and <i>GSY2 · GLG1</i> can now be expressed.', 'good');
     });
@@ -424,47 +428,67 @@ function stateAt(u, h, h2, z) {
   return u > z.coreU ? z.rim : z.core;
 }
 function drawAgar(c) {
-  const E = S.E, Rc = S.Rc, gf = res('glc') / G0, dR = Rc * (1.25 + 1.6 * (1 - gf));
-  const gr = c.createRadialGradient(0, 0, Rc * .9, 0, 0, dR); gr.addColorStop(0, 'rgba(0,0,0,.4)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-  c.fillStyle = gr; c.beginPath(); c.arc(0, 0, dR, 0, TAU); c.fill();
+  const Rc = S.Rc, gf = res('glc') / G0, dR = Rc * (1.25 + 1.6 * (1 - gf)), px = g.px;
+  /* glucose-depleted zone: a paler disc with a dashed edge; ethanol: a flat violet halo */
+  if (gf < .985) {
+    D.circle(c, 0, 0, dR, '#fbf0d2');
+    c.globalAlpha = .45; c.setLineDash([7 * px, 6 * px]); D.circle(c, 0, 0, dR, null, INK, 1.8 * px); c.setLineDash([]); c.globalAlpha = 1;
+  }
   const ef = res('eth') / 200;
-  if (ef > .01) D.glow(c, 0, 0, Rc * (1.6 + ef), '#c9a0ff', .4 * ef);
-  const nG = Math.round(S.field.length * gf), hs = 3.4 * g.px;
+  if (ef > .03) { c.globalAlpha = Math.min(.7, ef * 2); c.setLineDash([3 * px, 7 * px]); D.circle(c, 0, 0, Rc * (1.6 + ef), null, C.ethanol, 3 * px); c.setLineDash([]); c.globalAlpha = 1; }
+  const nG = Math.round(S.field.length * gf), hs = 4 * px;
   for (let i = 0; i < nG; i++) {
     const f = S.field[i], x = g.world.x + (f.u + 1) / 2 * g.world.w, y = g.world.y + (f.v + 1) / 2 * g.world.h;
     if (Math.hypot(x, y) < dR * .92) continue;
     if (S.bac && Math.hypot(x - S.bac.x, y - S.bac.y) < S.bac.R * 1.5) continue;
-    c.globalAlpha = .75; D.glucose(c, x, y, hs, f.a + g.t * .2);
+    D.poly(c, x, y, hs, 6, f.a + g.t * .2, C.glucose, INK, 1.6 * px);
   }
-  c.globalAlpha = 1;
   const nE = Math.round(S.eField.length * Math.min(1, ef * 1.4));
-  for (let i = 0; i < nE; i++) { const p = S.eField[i], r = Rc * p.rr; c.globalAlpha = U.clamp(2.4 - p.rr, 0, 1) * .8; D.circle(c, Math.cos(p.a) * r, Math.sin(p.a) * r, 2.2 * g.px, '#d9b8ff'); }
+  for (let i = 0; i < nE; i++) { const p = S.eField[i], r = Rc * p.rr; c.globalAlpha = U.clamp(2.4 - p.rr, 0, 1); D.circle(c, Math.cos(p.a) * r, Math.sin(p.a) * r, 2.6 * px, C.ethanol, INK, 1.3 * px); }
   c.globalAlpha = 1;
-  if (g.showLabels) {
+  if (S.heat) {                                                    // 40 °C: a flat warm disc with a dashed red edge
+    D.circle(c, 0, 0, Rc * 1.3, 'rgba(255,122,89,.12)');
+    c.setLineDash([8 * px, 6 * px]); D.circle(c, 0, 0, Rc * 1.3, null, C.bad, 2.5 * px); c.setLineDash([]);
+  }
+  if (g.showLabels && S.mode === 'colony') {
     const ph = layout().phone;
-    if (S.mode === 'cells') { const V = layout().view, q = g.s2w(V.x0 + 14, V.y0 + 22); g.label('agar · glucose (green)', q[0], q[1], { color: '#8ff59acc', align: 'left', size: 11 }); }
-    if (gf < .75 && S.mode === 'colony') { const a = ph ? 3.05 : 2.75, d = Math.min(dR * .95, Rc * 1.4); lab('glucose-depleted zone', Math.cos(a) * d, Math.sin(a) * d, { color: '#a9c4b4', size: 10.5 }); }
-    if (ef > .08 && S.mode === 'colony') { const a = ph ? .62 : .35; lab('ethanol diffusing out', Math.cos(a) * Rc * 1.5, Math.sin(a) * Rc * 1.5, { color: '#dcc2ff', size: 10.5 }); }
+    if (gf < .75 && !(ef > .08)) { const a = ph ? 3.05 : 2.75, d = Math.min(dR * .95, Rc * 1.4); lab('glucose used up', Math.cos(a) * d, Math.sin(a) * d, { size: 10.5 }); }
+    if (ef > .08) { const a = ph ? .62 : .35; lab('ethanol halo', Math.cos(a) * Rc * 1.5, Math.sin(a) * Rc * 1.5, { size: 10.5, color: '#7b4fd6' }); }
   }
 }
-function cellInside(c, x, y, r, pal) { const gr = c.createRadialGradient(x - r * .35, y - r * .35, r * .1, x, y, r); gr.addColorStop(0, pal.a); gr.addColorStop(1, pal.b); D.circle(c, x, y, r * .9, gr); }
+/* one budding yeast cell in the Petri-Pop look: union outline, wall, membrane, cytosol, vacuole, nucleus */
+function drawYeast(c, cl, pal, b) {
+  const px = g.px, parts = b ? [cl, b] : [cl];
+  c.strokeStyle = INK; c.lineWidth = 5 * px;
+  for (const p of parts) { c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.stroke(); }
+  for (const p of parts) D.circle(c, p.x, p.y, p.r, pal.wall);
+  for (const p of parts) D.circle(c, p.x, p.y, p.r * .86, null, C.membrane, Math.max(2.2 * px, p.r * .05));
+  for (const p of parts) {
+    const gr = c.createRadialGradient(p.x - p.r * .3, p.y - p.r * .35, p.r * .1, p.x, p.y, p.r * .84);
+    gr.addColorStop(0, pal.a); gr.addColorStop(1, pal.b); D.circle(c, p.x, p.y, p.r * .83, gr);
+  }
+  const r = cl.r;
+  D.circle(c, cl.x + r * .24, cl.y + r * .22, r * .34, C.vacuole, INK, 1.8 * px);                                       // vacuole
+  D.circle(c, cl.x - r * .3, cl.y - r * .26, r * .25, C.nucleus, INK, 1.8 * px);                                        // nucleus
+  D.circle(c, cl.x - r * .36, cl.y - r * .33, r * .09, C.nucleolus);
+  if (b) {
+    if (cl.bp > .8) D.circle(c, b.x, b.y, b.r * .3, C.nucleus, INK, 1.8 * px);                                         // daughter nucleus after anaphase
+    const na = cl.budA, nx = cl.x + Math.cos(na) * (cl.r - .12), ny = cl.y + Math.sin(na) * (cl.r - .12), qx = -Math.sin(na) * .5, qy = Math.cos(na) * .5;
+    D.circle(c, nx + qx, ny + qy, .15, C.good, INK, 1.2 * px); D.circle(c, nx - qx, ny - qy, .15, C.good, INK, 1.2 * px);     // septin collar
+  }
+}
 function scar(c, cl, a, birth) {
   const x = cl.x + Math.cos(a) * cl.r * .93, y = cl.y + Math.sin(a) * cl.r * .93;
-  D.ellipse(c, x, y, birth ? .55 : .42, birth ? .2 : .16, a + Math.PI / 2, null, birth ? 'rgba(255,243,196,.35)' : '#fff3c4', (birth ? 1.2 : 1.8) * g.px);
+  if (birth) { c.globalAlpha = .4; D.ellipse(c, x, y, .55, .2, a + Math.PI / 2, null, INK, 1.4 * g.px); c.globalAlpha = 1; }
+  else D.ellipse(c, x, y, .44, .18, a + Math.PI / 2, '#fffaf0', INK, 1.6 * g.px);
 }
 function drawCells(c) {
+  const px = g.px, pulse = 1 + .12 * Math.sin(g.t * 5);
+  for (const cl of S.cells) if (cl.st === 'ready') {                // waiting at START: a bright yellow ring
+    D.circle(c, cl.x, cl.y, cl.r + 6 * px * pulse, null, INK, 7 * px); D.circle(c, cl.x, cl.y, cl.r + 6 * px * pulse, null, C.atp, 3.5 * px);
+  }
   for (const cl of S.cells) {
-    const pal = cl.st === 'old' ? ST.dead : ST.grow, b = cl.st === 'bud' ? budGeom(cl) : null;
-    if (cl.st === 'ready') D.glow(c, cl.x, cl.y, cl.r * 1.9, '#ffe14d', .35);
-    D.circle(c, cl.x, cl.y, cl.r, pal.wall); if (b) D.circle(c, b.x, b.y, b.r, pal.wall);
-    cellInside(c, cl.x, cl.y, cl.r, pal); if (b) cellInside(c, b.x, b.y, b.r, pal);
-    D.circle(c, cl.x + cl.r * .22, cl.y + cl.r * .2, cl.r * .36, 'rgba(130,205,240,.4)');                    // vacuole
-    D.circle(c, cl.x - cl.r * .28, cl.y - cl.r * .25, cl.r * .22, '#4b3f8f', '#b3a6f5', 1.2 * g.px);          // nucleus
-    if (b) {
-      if (cl.bp > .8) D.circle(c, b.x, b.y, b.r * .3, '#4b3f8f', '#b3a6f5', 1.2 * g.px);                     // daughter nucleus after anaphase
-      const na = cl.budA, nx = cl.x + Math.cos(na) * (cl.r - .12), ny = cl.y + Math.sin(na) * (cl.r - .12), px = -Math.sin(na) * .5, py = Math.cos(na) * .5;
-      D.circle(c, nx + px, ny + py, .13, '#b6f09c'); D.circle(c, nx - px, ny - py, .13, '#b6f09c');           // septin collar
-    }
+    drawYeast(c, cl, cl.st === 'old' ? ST.dead : ST.grow, cl.st === 'bud' ? budGeom(cl) : null);
     for (const a of cl.scars) scar(c, cl, a, false);
     if (cl.birth != null) scar(c, cl, cl.birth, true);
   }
@@ -473,192 +497,230 @@ function drawCells(c) {
   const few = S.cells.length <= 4;
   if (f && (g.obj.i < 5 || S.found) && S.cells.length <= 24) {
     const t = f.st === 'old' ? 'founder (senescent)' : 'founder';
-    if (few) g.label(t, f.x - f.r - 6 * g.px, f.y + 4 * g.px, { color: '#f2d58a', bold: true, align: 'right' });
-    else g.label(t, f.x, f.y + f.r + 12 * g.px, { color: '#f2d58a', bold: true });
+    if (few) g.label(t, f.x - f.r - 8 * px, f.y + 4 * px, { bold: true, align: 'right', size: 12 });
+    else g.label(t, f.x, f.y + f.r + 14 * px, { bold: true });
   }
-  if (f && few) { const a = f.scars[0], d = f.r + 14 * g.px; g.label('bud scars', f.x + Math.cos(a) * d, f.y + Math.sin(a) * d + 6 * g.px, { color: '#fff3c4', size: 10 }); }
+  if (f && few && g.obj.i < 3) { const a = f.scars[0], d = f.r + 14 * px; g.label('bud scars', f.x + Math.cos(a) * d, f.y + Math.sin(a) * d + 6 * px, { size: 10, align: 'left' }); }
   const d1 = S.cells.find(x => x.id === 1);
-  if (d1 && few) g.label('her daughter', d1.x + d1.r + 6 * g.px, d1.y + 4 * g.px, { color: '#f2d58a', align: 'left' });
-  if (S.cells.length > 4 && S.cells.length < IND_MAX) g.label(S.cells.length + ' cells', 0, -S.Rc - 18 * g.px, { color: '#e6eefb', bold: true });
+  if (d1 && few) g.label('her daughter', d1.x + d1.r + 8 * px, d1.y + 4 * px, { align: 'left' });
+  if (S.cells.length > 4 && S.cells.length < IND_MAX) g.label(S.cells.length + ' cells', 0, -S.Rc - 18 * px, { bold: true, size: 12 });
 }
 function drawColony(c) {
-  const Rc = S.Rc, z = zones(), sc = g.scale;
-  const path = () => { c.beginPath(); for (let i = 0; i <= 90; i++) { const a = i / 90 * TAU, rr = Rc * lobe(a), x = Math.cos(a) * rr, y = Math.sin(a) * rr; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.closePath(); };
-  const cu = U.clamp(z.coreU, 0, .9), gr = c.createRadialGradient(0, 0, 0, 0, 0, Rc);
-  gr.addColorStop(0, ST[z.core].b); if (cu > .03) gr.addColorStop(cu, ST[z.core].a); gr.addColorStop(Math.min(.97, cu + .05), ST[z.rim].b); gr.addColorStop(1, ST[z.rim].a);
-  path(); c.fillStyle = gr; c.fill();
+  const Rc = S.Rc, z = zones(), sc = g.scale, px = g.px;
+  const path = k => { c.beginPath(); for (let i = 0; i <= 90; i++) { const a = i / 90 * TAU, rr = Rc * lobe(a) * (k || 1), x = Math.cos(a) * rr, y = Math.sin(a) * rr; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.closePath(); };
+  const growing = S.phase === 'log' || S.phase === 'post' || S.phase === 'lag', bandCol = S.phase === 'post' ? C.ethanol : C.good;
+  /* flat zones: rim colour over the whole dome, core colour inside, ink outline (a coloured stripe on it while the rim grows) */
+  const cu = U.clamp(z.coreU, 0, .9);
+  path(); c.fillStyle = ST[z.rim].base; c.fill();
+  if (cu > .03 && z.core !== z.rim) { path(cu); c.fillStyle = ST[z.core].base; c.fill(); }
   const hw = g.W / 2 / sc, hh = g.H / 2 / sc, A = 4.9, DY = A * .866;
   const vx0 = Math.max(-Rc * 1.05, g.cam.x - hw), vx1 = Math.min(Rc * 1.05, g.cam.x + hw), vy0 = Math.max(-Rc * 1.05, g.cam.y - hh), vy1 = Math.min(Rc * 1.05, g.cam.y + hh);
-  const est = vx1 > vx0 && vy1 > vy0 ? (vx1 - vx0) * (vy1 - vy0) / (A * DY) : 0;
-  if (2.2 * sc >= 2.2 && est > 0 && est <= 2600) {
-    const lw = 1.1 * g.px, detail = 2.2 * sc > 9;
+  const est = vx1 > vx0 && vy1 > vy0 ? (vx1 - vx0) * (vy1 - vy0) / (A * DY) : 0, rp = 2.2 * sc;     // rp: cell radius in screen px
+  if (rp >= 2.2 && est > 0 && est <= 1800) {
+    /* up to ~1800 cells: collected per state, then drawn layer by layer (buds, walls, cytosol, details) */
+    const ink = rp >= 7 && est <= 380, lw = (rp >= 9 ? 1.6 : 1.1) * px, detail = ink && rp > 9, B = {}, vac = [], scars = [];   // ink strokes are the costly part: only when few cells are in view
     for (let j = Math.floor(vy0 / DY); j <= Math.ceil(vy1 / DY); j++) {
       const off = (j & 1) ? A / 2 : 0;
       for (let i = Math.floor((vx0 - off) / A); i <= Math.ceil((vx1 - off) / A); i++) {
         const h = hash(i, j), x = i * A + off + (h - .5) * 1.2, y = j * DY + (hash(j + 3, i) - .5) * 1.2, d = Math.hypot(x, y);
         if (d > Rc * lobe(Math.atan2(y, x)) - 1.6) continue;
-        const s = stateAt(d / Rc, hash(i + 7, j - 3), hash(i - 5, j + 11), z), pal = ST[s], r = (s === 'quies' ? 1.85 : 2.05) + h * .45;
-        if ((s === 'grow' || s === 'resp') && hash(i + 3, j + 5) < .33) { const ba = hash(i, j + 9) * TAU, br = r * (.35 + .4 * hash(i + 1, j)); D.circle(c, x + Math.cos(ba) * (r + br * .6), y + Math.sin(ba) * (r + br * .6), br, pal.b, pal.wall, lw); }
-        D.ellipse(c, x, y, r, r * .9, h * 3, pal.b, pal.wall, lw);
+        const s = stateAt(d / Rc, hash(i + 7, j - 3), hash(i - 5, j + 11), z), r = (s === 'quies' ? 1.85 : 2.05) + h * .45, bt = B[s] || (B[s] = { buds: [], cells: [] });
+        if ((s === 'grow' || s === 'resp') && hash(i + 3, j + 5) < .33) { const ba = hash(i, j + 9) * TAU, br = r * (.35 + .4 * hash(i + 1, j)); bt.buds.push([x + Math.cos(ba) * (r + br * .6), y + Math.sin(ba) * (r + br * .6), br, br, 0]); }
+        bt.cells.push([x, y, r, r * .9, h * 3]);
         if (detail) {
-          if (s !== 'dead') D.circle(c, x + r * .25, y + r * .2, r * .33, 'rgba(130,205,240,.35)');
-          if (hash(i + 13, j) < .5) { const sa = hash(i, j + 17) * TAU; D.ellipse(c, x + Math.cos(sa) * r * .9, y + Math.sin(sa) * r * .9, r * .18, r * .07, sa + Math.PI / 2, null, '#fff3c4', lw); }
+          if (s !== 'dead') vac.push([x + r * .22, y + r * .18, r * .28, r * .28, 0]);
+          if (hash(i + 13, j) < .5) { const sa = hash(i, j + 17) * TAU; scars.push([x + Math.cos(sa) * r * .86, y + Math.sin(sa) * r * .86, r * .18, r * .07, sa + Math.PI / 2]); }
         }
       }
     }
+    const each = (list, k, fill, stroke) => { for (const [x, y, rx, ry, rot] of list) D.ellipse(c, x, y, rx * k, ry * k, rot, fill, stroke || null, lw); };
+    for (const s in B) {                                                // per-shape calls: one long multi-ellipse path strokes far slower
+      const pal = ST[s], bt = B[s];
+      each(bt.buds, 1, pal.wall, ink && INK); each(bt.buds, .72, pal.a);
+      each(bt.cells, 1, pal.wall, ink && INK); each(bt.cells, .74, pal.a);
+    }
+    each(vac, 1, C.vacuole, INK); each(scars, 1, '#fffaf0', INK);
   } else {
-    const rs = Math.max(2.3, 1.1 * g.px); c.globalAlpha = .5;
-    for (const p of S.speck) { const rr = p.u * Rc * lobe(p.a) * .97; D.circle(c, Math.cos(p.a) * rr, Math.sin(p.a) * rr, rs, ST[stateAt(p.u, p.h, p.h2, z)].wall); }
+    const rs = Math.max(2.3, 1.6 * px); c.globalAlpha = .7;
+    for (const p of S.speck) { const rr = p.u * Rc * lobe(p.a) * .95; D.circle(c, Math.cos(p.a) * rr, Math.sin(p.a) * rr, rs, ST[stateAt(p.u, p.h, p.h2, z)].wall); }
     c.globalAlpha = 1;
+    if (cu > .03 && z.core !== z.rim) { c.globalAlpha = .5; c.setLineDash([6 * px, 5 * px]); path(cu); c.strokeStyle = INK; c.lineWidth = 1.8 * px; c.stroke(); c.setLineDash([]); c.globalAlpha = 1; }
   }
-  { const hl = c.createRadialGradient(-Rc * .35, -Rc * .4, 0, -Rc * .2, -Rc * .25, Rc * 1.05); hl.addColorStop(0, 'rgba(255,255,255,.16)'); hl.addColorStop(1, 'rgba(255,255,255,0)'); path(); c.fillStyle = hl; c.fill(); }   // dome highlight
-  path(); c.strokeStyle = ST[z.rim].wall; c.lineWidth = 1.5 * g.px; c.stroke();
-  if (S.phase === 'log' || S.phase === 'post' || S.phase === 'lag') { c.globalAlpha = .3; c.lineWidth = Math.max(4 * g.px, Rc * .03); c.strokeStyle = S.phase === 'post' ? '#c9a0ff' : '#b6f09c'; path(); c.stroke(); c.globalAlpha = 1; }
-  if (S.heat) D.glow(c, 0, 0, Rc * 1.3, '#ff6a3d', .25);
-  lab(fmtN(S.N) + ' cells · ⌀ ' + fmtLen(2 * Rc), 0, -Rc - 16 * g.px, { color: '#f6ecc9', bold: true, size: 12 });
+  { c.save(); c.globalAlpha = .32; D.ellipse(c, -Rc * .38, -Rc * .44, Rc * .3, Rc * .14, -.6, '#ffffff'); D.circle(c, -Rc * .08, -Rc * .62, Rc * .05, '#ffffff'); c.restore(); }   // dome highlight
+  if (growing) { path(); c.strokeStyle = INK; c.lineWidth = 9 * px; c.stroke(); path(); c.strokeStyle = bandCol; c.lineWidth = 4.5 * px; c.stroke(); }
+  else { path(); c.strokeStyle = INK; c.lineWidth = 3 * px; c.stroke(); }
+  lab(fmtN(S.N) + ' cells · ⌀ ' + fmtLen(2 * Rc), 0, -Rc - 18 * px, { bold: true, size: 12.5 });
 }
 function drawBac(c) {
-  const b = S.bac, R = b.R;
+  const b = S.bac, R = b.R, px = g.px;
   c.beginPath(); for (let i = 0; i <= 48; i++) { const a = i / 48 * TAU, rr = R * (1 + .07 * Math.sin(5 * a + 1) + .04 * Math.sin(11 * a)), x = b.x + Math.cos(a) * rr, y = b.y + Math.sin(a) * rr; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.closePath();
-  const gr = c.createRadialGradient(b.x, b.y, 0, b.x, b.y, R); gr.addColorStop(0, '#efe9da'); gr.addColorStop(1, '#a89f88');
-  c.globalAlpha = .9; c.fillStyle = gr; c.fill(); c.globalAlpha = 1; c.strokeStyle = '#fff8e6'; c.lineWidth = 1.2 * g.px; c.stroke();
+  c.fillStyle = b.spores ? '#eeeae0' : '#dfe8c6'; c.fill(); c.strokeStyle = INK; c.lineWidth = 2.6 * px; c.stroke();
   if (g.scale > 6) {                                       // individual rods when zoomed in
     const hw = g.W / 2 / g.scale, hh = g.H / 2 / g.scale;
     const x0 = Math.max(b.x - R, g.cam.x - hw), x1 = Math.min(b.x + R, g.cam.x + hw), y0 = Math.max(b.y - R, g.cam.y - hh), y1 = Math.min(b.y + R, g.cam.y + hh);
     if (x1 > x0 && y1 > y0 && (x1 - x0) * (y1 - y0) / 3 < 1500) {
-      c.lineCap = 'round'; c.lineWidth = .75; c.strokeStyle = b.spores ? '#bdb6a2' : '#8f8672';
+      c.lineCap = 'round';
+      const rods = [];
       for (let j = Math.floor(y0); j <= y1; j++) for (let i = Math.floor(x0 / 3); i <= x1 / 3; i++) {
         const x = i * 3 + (j & 1) * 1.5, y = j, a = hash(i, j) * .8 - .4;
         if (Math.hypot(x - b.x, y - b.y) > R - 1) continue;
-        c.beginPath(); c.moveTo(x - Math.cos(a) * 1.1, y - Math.sin(a) * 1.1); c.lineTo(x + Math.cos(a) * 1.1, y + Math.sin(a) * 1.1); c.stroke();
-        if (b.spores && hash(j, i) < .4) D.circle(c, x, y, .3, '#ffffff');
+        rods.push([x, y, a, hash(j, i)]);
       }
+      for (const [w, col] of [[.75 + 3 * px, INK], [.75, b.spores ? '#e9e2cf' : '#a8d08d']]) {
+        c.lineWidth = w; c.strokeStyle = col; c.beginPath();
+        for (const [x, y, a] of rods) { c.moveTo(x - Math.cos(a) * 1.1, y - Math.sin(a) * 1.1); c.lineTo(x + Math.cos(a) * 1.1, y + Math.sin(a) * 1.1); }
+        c.stroke();
+      }
+      if (b.spores) for (const [x, y, , h] of rods) if (h < .4) D.circle(c, x, y, .3, '#ffffff', INK, 1.2 * px);
     }
   }
-  lab('Bacillus subtilis' + (b.spores ? ' (spores)' : ''), b.x, layout().phone ? b.y + R + 14 * g.px : b.y - R - 12 * g.px, { color: '#efe9da', italic: true });
 }
 function drawSig(c) {
   const L = layout().sig, s = st.sig; place(s, L.x, L.y, L.R);
-  const R = L.R * g.px, a = Math.atan2(s.y, s.x), d = Math.hypot(s.x, s.y);
+  const px = g.px, R = L.R * px, a = Math.atan2(s.y, s.x), d = Math.hypot(s.x, s.y);
   if (d > S.Rc + R) {
-    c.strokeStyle = 'rgba(94,234,212,.4)'; c.lineWidth = 1.2 * g.px; c.setLineDash([4 * g.px, 4 * g.px]);
-    c.beginPath(); c.moveTo(s.x - Math.cos(a) * R, s.y - Math.sin(a) * R); c.lineTo(Math.cos(a) * S.Rc * .85, Math.sin(a) * S.Rc * .85); c.stroke(); c.setLineDash([]);
+    c.globalAlpha = .55; c.strokeStyle = INK; c.lineWidth = 2 * px; c.setLineDash([5 * px, 5 * px]);
+    c.beginPath(); c.moveTo(s.x - Math.cos(a) * R, s.y - Math.sin(a) * R); c.lineTo(Math.cos(a) * S.Rc * .85, Math.sin(a) * S.Rc * .85); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
   }
-  D.glow(c, s.x, s.y, R * 1.6, '#5eead4', .18);
-  D.circle(c, s.x, s.y, R, 'rgba(8,16,28,.94)', '#5eead4', 1.5 * g.px);
-  const cr = R * .8; D.circle(c, s.x, s.y, cr, ST.grow.wall); D.circle(c, s.x, s.y, cr * .9, '#1f5566');
-  const nx = s.x + cr * .2, ny = s.y - cr * .15, nr = cr * .38; D.circle(c, nx, ny, nr, '#3a2f78', '#b3a6f5', 1.2 * g.px);
-  const dot = (x, y, col) => D.circle(c, x, y, R * .07, col);
-  if (!S.snf1) { for (let i = 0; i < 4; i++) dot(nx + Math.cos(i * 1.6) * nr * .5, ny + Math.sin(i * 1.6) * nr * .5, '#ff6b6b'); D.kinase(c, s.x - cr * .45, s.y + cr * .35, R * .2, '#7a8699', false); }
-  else if (!S.rim15) { for (let i = 0; i < 4; i++) dot(s.x - cr * .55 + i * cr * .22, s.y + cr * .62 - (i % 2) * cr * .12, '#ff6b6b'); D.kinase(c, s.x - cr * .45, s.y + cr * .2, R * .2, '#ffcf5c', true); }
-  else { for (let i = 0; i < 4; i++) dot(nx + Math.cos(i * 1.6) * nr * .5, ny + Math.sin(i * 1.6) * nr * .5, '#67e8f9'); D.kinase(c, s.x - cr * .45, s.y + cr * .3, R * .2, '#7ee787', true); }
-  const q = g.s2w(L.x - L.R, L.y + L.R + 26);
-  g.label(!S.snf1 ? 'one cell: Mig1 represses' : !S.rim15 ? 'one cell: Snf1 on, Mig1 out' : 'one cell: Rim15 → Msn2/4', q[0], q[1], { size: 10.5, color: '#a7f3e4', align: 'left' });
+  D.circle(c, s.x, s.y + 4 * px, R, INK);                              // hard drop shadow
+  D.circle(c, s.x, s.y, R, '#ffffff', INK, 2.5 * px);
+  const cr = R * .8; D.circle(c, s.x, s.y, cr, C.wall, INK, 2 * px); D.circle(c, s.x, s.y, cr * .86, C.cyto1);
+  const nx = s.x + cr * .2, ny = s.y - cr * .15, nr = cr * .38; D.circle(c, nx, ny, nr, C.nucleus, INK, 1.8 * px);
+  const dot = (x, y, col) => D.circle(c, x, y, R * .075, col, INK, 1.2 * px);
+  if (!S.snf1) { for (let i = 0; i < 4; i++) dot(nx + Math.cos(i * 1.6) * nr * .5, ny + Math.sin(i * 1.6) * nr * .5, C.bad); D.kinase(c, s.x - cr * .45, s.y + cr * .35, R * .2, '#b0bec5', false); }
+  else if (!S.rim15) { for (let i = 0; i < 4; i++) dot(s.x - cr * .55 + i * cr * .22, s.y + cr * .62 - (i % 2) * cr * .12, C.bad); D.kinase(c, s.x - cr * .45, s.y + cr * .2, R * .2, C.atp, true); }
+  else { for (let i = 0; i < 4; i++) dot(nx + Math.cos(i * 1.6) * nr * .5, ny + Math.sin(i * 1.6) * nr * .5, C.ca); D.kinase(c, s.x - cr * .45, s.y + cr * .3, R * .2, C.good, true); }
+  if (g.showLabels) {
+    const q = g.s2w(L.x, L.y + L.R + 18);
+    g.label(!S.snf1 ? 'Mig1 represses' : !S.rim15 ? 'Snf1 on · Mig1 out' : 'Rim15 → Msn2/4', q[0], q[1], { size: 10.5 });
+  }
 }
 
-/* ---------------- drawing: screen-space panels (clickable via stations placed under them) ---------------- */
-/* Desktop: two cards in the bottom corners. Phone (canvas < 560 px wide): two half-width cards side by side just above the
-   hint bar; the colony is framed in the strip above them and the signalling cell sits in the top-left corner. */
+/* ---------------- drawing: screen-space cards (clickable via stations placed under them) ---------------- */
+/* Desktop: growth curve under the resources (top left), signalling cell under it, proteome card bottom right (in the
+   corner next to the purchase bar if there is room, else above it). Phone (< 560 px): both cards side by side under the
+   goal bubble, signalling cell under the curve card; the colony is framed in what is left. */
+/* bottoms of the resource pills (they can wrap) and of the goal chip + bubble (g.safe.top stops at the chip), screen px */
+function measureHud() {                                             // HUD boxes in canvas px (null if not measurable, e.g. in tests)
+  const box = id => {
+    try {
+      const r = document.getElementById(id).getBoundingClientRect(), cr = g.canvas.getBoundingClientRect(), o = { l: r.left - (cr.left || 0), r: r.right - (cr.left || 0), t: r.top - (cr.top || 0), b: r.bottom - (cr.top || 0) };
+      return [o.l, o.r, o.t, o.b].every(isFinite) && r.width > 0 && r.height > 0 ? o : null;
+    } catch (e) { return null; }
+  };
+  const tl = box('hud-tl'), goal = box('goal'), hint = box('hint'), side = box('side-goals');
+  S.tl = tl && tl.b < g.H * .5 ? tl.b : 64;
+  S.goal = goal ? Object.assign({}, goal, { b: Math.max(goal.b, hint ? hint.b : 0, side ? side.b : 0) }) : null;
+  S.gb = S.goal ? S.goal.b : (g.safe.top || 0) + 40;
+  S.nb = box('nextbar'); S.tr = box('hud-tr');
+}
 function layout() {
-  const W = g.W, H = g.H, hb = S.hb == null ? 58 : S.hb;          // hb: height of the engine's hint bar (measured, smoothed)
-  if (W < 560 || H < 420) {                                          // phone, or a short (landscape) canvas: compact cards
-    const h = 112, y = H - Math.max(44, hb + 16) - h, w = Math.min(240, (W - 22) / 2);
-    const roomy = y - 12 > H * .4;                                     // enough room above the cards? otherwise they float over the view
+  const W = g.W, H = g.H, top = g.safe.top || 0, bot = g.safe.bottom || 0;
+  if (W < 560) {
+    const w = (W - 22) / 2, h = 112, y = Math.max(top, (S.gb || 0) + 6), R = 22, sx = Math.max(12 + R, 8 + w * .3);
     return { phone: true, curve: { x: 8, y, w, h, k: 1, phone: true }, prot: { x: W - 8 - w, y, w, h, k: 1, phone: true },
-      view: { x0: 4, y0: 8, x1: W - 4, y1: roomy ? y - 4 : H - 8 }, agarMax: roomy ? y - 40 : H - 40, sig: { x: 14 + 26, y: 34 + 26, R: 26 } };
+      view: { x0: 6, y0: y + h + 8, x1: W - 6, y1: H - bot - 22 }, agarMax: H - bot - 36, sig: { x: sx, y: y + h + 14 + R, R } };
   }
-  const k = U.clamp(Math.min(W / 900, H / 640), .8, 1.15), by = H - Math.max(84, hb + 30);
-  const cw = 272 * k, ch = 166 * k, pw = 268 * k, ph = 166 * k;
-  return { phone: false, curve: { x: 14, y: by - ch, w: cw, h: ch, k }, prot: { x: W - 14 - pw, y: by - ph, w: pw, h: ph, k },
-    view: { x0: 0, y0: 0, x1: W, y1: H - 24 }, agarMax: H - hb - 64, sig: { x: 26 + 34 * k, y: 40 + 34 * k, R: 34 * k } };
+  const k = U.clamp(Math.min(W / 1000, H / 700), .8, 1.05), cw = 250 * k, ch = 150 * k, pw = 272 * k, ph = 172 * k;
+  /* curve card under the resources (and under the goal block where that is full width); proteome card bottom right, in the
+     corner beside the purchase bar if there is room, else above it, and left of the speed buttons when they sit bottom right */
+  const G = S.goal, cy = Math.max((S.tl || 64) + 10, G && G.l < 14 + cw + 8 ? G.b + 8 : 0, 60);
+  const NB = S.nb || { l: (W - 760) / 2, r: (W + 760) / 2, t: H - bot }, TR = S.tr;
+  let px = W - 14 - pw;
+  if (TR && TR.t > H * .4 && TR.l < px + pw + 8) px = TR.l - 10 - pw;
+  const corner = px > NB.r + 12, py = corner ? H - 14 - ph : Math.min(NB.t, H - bot) - 8 - ph;
+  const curve = { x: 14, y: cy, w: cw, h: ch, k }, prot = { x: px, y: py, w: pw, h: ph, k };
+  const R = 30 * k, sig = { x: 14 + cw * .3, y: cy + ch + 24 + R, R };
+  /* two candidate views: between the card columns, or full width between the card rows; keep the roomier one */
+  const yb = H - bot - 26, A = { x0: curve.x + cw + 14, y0: top + 6, x1: px - 14, y1: corner ? yb : Math.min(yb, H) },
+    B = { x0: 10, y0: Math.max(top + 6, sig.y + R + 22), x1: W - 10, y1: Math.min(yb, py - 10) };
+  const m = v => Math.min(v.x1 - v.x0, v.y1 - v.y0), view = m(A) >= m(B) ? A : B;
+  return { phone: false, curve, prot, view, agarMax: H - bot - 40, sig };
 }
 function place(s, sx, sy, rpx) { const p = g.s2w(sx, sy); s.x = p[0]; s.y = p[1]; s.r = rpx / g.scale; }
-const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-const font = (c, px, wt) => { c.font = `${wt || 500} ${px}px ${FONT}`; };
-function panel(c, p, title) {
-  const r = 12;
-  c.save(); c.shadowColor = 'rgba(0,0,0,.45)'; c.shadowBlur = 14; c.shadowOffsetY = 3;
-  c.fillStyle = 'rgba(7,14,24,.9)'; c.beginPath(); c.roundRect(p.x, p.y, p.w, p.h, r); c.fill(); c.restore();
-  c.strokeStyle = 'rgba(94,234,212,.22)'; c.lineWidth = 1; c.beginPath(); c.roundRect(p.x + .5, p.y + .5, p.w - 1, p.h - 1, r); c.stroke();
-  font(c, (p.phone ? 11 : 12 * p.k), 700); c.fillStyle = '#e3ecf8'; c.textAlign = 'left'; c.textBaseline = 'middle';
+function card(c, p, title) {
+  D.card(c, p.x, p.y, p.w, p.h, 12);
+  font(c, p.phone ? 11.5 : 12.5 * p.k, 900); c.fillStyle = INK; c.textAlign = 'left'; c.textBaseline = 'middle';
   c.fillText(title, p.x + (p.phone ? 9 : 11 * p.k), p.y + (p.phone ? 12 : 14 * p.k));
 }
 function drawCurve(c, p) {
-  panel(c, p, 'Growth curve');
+  card(c, p, 'Growth curve');
   const ph = p.phone, k = p.k;
   /* legend: one quiet row under the title */
-  font(c, ph ? 9 : 10 * k, 600); c.textAlign = 'left';
-  let lx = p.x + (ph ? 9 : 11 * k); const ly = p.y + (ph ? 26 : 30 * k);
-  for (const [t, col] of [['cells (log)', '#f2d58a'], ['glucose', '#7CFC8A'], [ph ? 'ethanol' : 'ethanol (mM, right)', '#d9b8ff']]) {
-    D.circle(c, lx + 3, ly, ph ? 2.6 : 3 * k, col); c.fillStyle = '#b8c6da'; c.fillText(t, lx + (ph ? 8 : 9 * k), ly); lx += c.measureText(t).width + (ph ? 16 : 20 * k);
+  font(c, ph ? 9 : 10 * k, 700); c.textAlign = 'left';
+  let lx = p.x + (ph ? 9 : 11 * k); const ly = p.y + (ph ? 25 : 29 * k);
+  for (const [t, col] of [['cells (log)', '#ff7a59'], ['glucose', C.glucose], [ph ? 'EtOH' : 'ethanol (mM)', C.ethanol]]) {
+    D.circle(c, lx + 3, ly, ph ? 3 : 3.4 * k, col, INK, 1.3); c.fillStyle = '#455a64'; c.fillText(t, lx + (ph ? 8 : 9 * k), ly); lx += c.measureText(t).width + (ph ? 14 : 18 * k);
   }
-  const x0 = p.x + (ph ? 26 : 32 * k), x1 = p.x + p.w - (ph ? 10 : 30 * k), y0 = p.y + (ph ? 37 : 44 * k), y1 = p.y + p.h - (ph ? 16 : 20 * k);
+  const x0 = p.x + (ph ? 24 : 30 * k), x1 = p.x + p.w - (ph ? 9 : 26 * k), y0 = p.y + (ph ? 35 : 41 * k), y1 = p.y + p.h - (ph ? 15 : 19 * k);
   place(st.curve, (x0 + x1) / 2, (y0 + y1) / 2, Math.min(x1 - x0, y1 - y0) / 2);
   const hNow = bioH(), hMax = Math.max(24, Math.ceil((hNow + .5) / 12) * 12);
   const X = h => x0 + (x1 - x0) * Math.min(1, h / hMax), Y = n => y1 - (y1 - y0) * n / 7, Ym = m => y1 - (y1 - y0) * U.clamp(m / 200, 0, 1);
+  c.fillStyle = '#f5f8f9'; c.fillRect(x0, y0, x1 - x0, y1 - y0);
   c.save(); c.beginPath(); c.rect(x0, y0, x1 - x0, y1 - y0); c.clip();
   S.bands.forEach((b, i) => {
     const e = i + 1 < S.bands.length ? S.bands[i + 1].h : hNow, bx = X(b.h), bw = X(e) - bx;
-    c.globalAlpha = .13; c.fillStyle = PH[b.ph].col; c.fillRect(bx, y0, bw, y1 - y0); c.globalAlpha = .9;
-    font(c, ph ? 8.5 : 9 * k, 700); c.textAlign = 'center'; c.fillStyle = PH[b.ph].col;
+    c.globalAlpha = .28; c.fillStyle = PH[b.ph].col; c.fillRect(bx, y0, bw, y1 - y0); c.globalAlpha = 1;
+    font(c, ph ? 8.5 : 9 * k, 800); c.textAlign = 'center'; c.fillStyle = INK;
     if (bw > c.measureText(PH[b.ph].short).width + 6) c.fillText(PH[b.ph].short, bx + bw / 2, y0 + (ph ? 6 : 8 * k));
-    c.globalAlpha = 1;
   });
   c.restore();
-  c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,.09)'; font(c, ph ? 8.5 : 9.5 * k, 500); c.textBaseline = 'middle';
+  c.lineWidth = 1; c.strokeStyle = '#dde5e9'; font(c, ph ? 8.5 : 9.5 * k, 700); c.textBaseline = 'middle';
   for (const [n, t] of (ph ? [[0, '1'], [3, '10³'], [6, '10⁶']] : [[0, '1'], [2, '10²'], [4, '10⁴'], [6, '10⁶']])) {
-    c.beginPath(); c.moveTo(x0, Y(n)); c.lineTo(x1, Y(n)); c.stroke(); c.textAlign = 'right'; c.fillStyle = '#d9c99a'; c.fillText(t, x0 - 4, Y(n));
+    c.beginPath(); c.moveTo(x0, Y(n)); c.lineTo(x1, Y(n)); c.stroke(); c.textAlign = 'right'; c.fillStyle = '#546e7a'; c.fillText(t, x0 - 4, Y(n));
   }
-  if (!ph) { c.textAlign = 'left'; c.fillStyle = '#bba6e6'; for (const m of [0, 100, 200]) c.fillText(String(m), x1 + 4, Ym(m)); }
-  c.textAlign = 'center'; c.fillStyle = '#9fb0c8'; c.textBaseline = 'top';
+  if (!ph) { c.textAlign = 'left'; c.fillStyle = '#7b4fd6'; for (const m of [0, 100, 200]) c.fillText(String(m), x1 + 4, Ym(m)); }
+  c.strokeStyle = INK; c.lineWidth = 1.5; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x0, y1); c.lineTo(x1, y1); c.stroke();
+  c.fillStyle = '#546e7a'; c.textBaseline = 'top';
   const xs = ph ? hMax : hMax > 48 ? 24 : 12;
   for (let h = 0; h <= hMax; h += xs) { c.textAlign = h === 0 ? 'left' : h === hMax ? 'right' : 'center'; c.fillText(h + ' h', X(h) + (h === 0 ? -2 : 0), y1 + 3); }
   c.textBaseline = 'middle';
   const step = Math.max(1, Math.floor(S.curve.length / 300));
   const line = (fy, col, w) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); for (let i = 0; i < S.curve.length; i += step) { const s = S.curve[i]; i ? c.lineTo(X(s.h), fy(s)) : c.moveTo(X(s.h), fy(s)); } c.stroke(); };
-  c.lineJoin = 'round';
-  if (S.curve.length > 1) { line(s => Ym(s.G), 'rgba(124,252,138,.85)', 1.2); line(s => Ym(s.E), 'rgba(217,184,255,.85)', 1.2); line(s => Y(s.n), '#f2d58a', ph ? 2 : 2.2 * k); }
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  if (S.curve.length > 1) { line(s => Ym(s.G), C.glucose, 1.8); line(s => Ym(s.E), C.ethanol, 1.8); line(s => Y(s.n), INK, ph ? 4.5 : 5 * k); line(s => Y(s.n), '#ff7a59', ph ? 2.5 : 2.8 * k); }
   const nx = X(hNow), ny = Y(Math.log10(Math.max(1, S.N)));
-  D.glow(c, nx, ny, 9, '#fff3c4', .5); D.circle(c, nx, ny, 3, '#fff');
+  D.circle(c, nx, ny, 4.5, '#fff', INK, 2);
 }
 function drawProteome(c, p) {
   const ph = p.phone, k = p.k, a = alloc();
-  panel(c, p, ph ? 'Proteome' : 'Proteome of an average cell');
-  const r = ph ? 33 : 42 * k, cx = p.x + (ph ? 10 + r : 14 * k + r), cy = ph ? p.y + 22 + r + 2 : p.y + 30 * k + r + 4 * k;
+  card(c, p, ph ? 'Proteome' : 'Proteome of a cell');
+  const r = ph ? 32 : 40 * k, cx = p.x + (ph ? 10 + r : 14 * k + r), cy = ph ? p.y + 22 + r + 2 : p.y + 28 * k + r + 4 * k;
   let ang = -Math.PI / 2;
   for (const key of ['R', 'E', 'S', 'Q']) {
     const f = a[key], a2 = ang + f * TAU, mid = (ang + a2) / 2, s = st['p' + key];
-    const act = g.hover === s || g.sel === s, off = act ? 3 : 0, ox = Math.cos(mid) * off, oy = Math.sin(mid) * off;
+    const act = g.hover === s || g.sel === s, off = act ? 4 : 0, ox = Math.cos(mid) * off, oy = Math.sin(mid) * off;
     c.beginPath(); c.moveTo(cx + ox, cy + oy); c.arc(cx + ox, cy + oy, r, ang, a2); c.closePath(); c.fillStyle = PIE[key]; c.fill();
-    c.strokeStyle = act ? '#ffffff' : '#08111d'; c.lineWidth = act ? 2 : 1.5; c.stroke();
+    c.strokeStyle = INK; c.lineWidth = act ? 3 : 2; c.lineJoin = 'round'; c.stroke();
     const lx = cx + Math.cos(mid) * r * .6, ly = cy + Math.sin(mid) * r * .6;
     place(s, lx, ly, ph ? 15 : 13 * k);
-    if (f >= (ph ? .14 : .12)) { c.fillStyle = key === 'Q' ? '#e6edf7' : '#0b1626'; font(c, ph ? 9.5 : 10 * k, 700); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(Math.round(f * 100) + '%', lx, ly); }
+    if (f >= (ph ? .14 : .12)) { c.fillStyle = INK; font(c, ph ? 9.5 : 10.5 * k, 900); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(Math.round(f * 100) + '%', lx + ox, ly + oy); }
     ang = a2;
   }
-  const l = limits(a), lim = Math.min(l.tl, l.nl), m = lam(), riboLim = l.tl <= l.nl;
-  const tx = cx + r + (ph ? 10 : 14 * k), tw = p.x + p.w - (ph ? 8 : 12 * k) - tx;
+  const l = limits(a), m = lam(), riboLim = l.tl <= l.nl;
+  const tx = cx + r + (ph ? 9 : 13 * k), tw = p.x + p.w - (ph ? 8 : 12 * k) - tx;
   c.textAlign = 'left'; c.textBaseline = 'middle';
-  const rows = ph ? [['R', 'Ribosomes'], ['E', 'Enzymes'], ['S', 'Stress: ' + SL_NAME[S.sLvl]], ['Q', 'Housekeeping']]
-    : [['R', 'Ribosomes'], ['E', 'Metabolic enzymes'], ['S', 'Stress: ' + SL_NAME[S.sLvl]], ['Q', 'Housekeeping']];
-  let ty = p.y + (ph ? 30 : 36 * k); const rh = ph ? 13 : 15 * k, sq = ph ? 7 : 8 * k;
+  const rows = [['R', 'Ribosomes'], ['E', ph ? 'Enzymes' : 'Metabolic enzymes'], ['S', 'Stress: ' + SL_NAME[S.sLvl]], ['Q', 'Housekeeping']];
+  let ty = p.y + (ph ? 30 : 35 * k); const rh = ph ? 13 : 14.5 * k, sq = ph ? 8 : 9 * k;
   for (const [key, t] of rows) {
-    c.fillStyle = PIE[key]; c.beginPath(); c.roundRect(tx, ty - sq / 2, sq, sq, 2); c.fill();
-    font(c, ph ? 9.5 : 11 * k, key === 'S' ? 700 : 500); c.fillStyle = key === 'S' ? '#ffe39a' : '#d5e1f2'; c.fillText(t, tx + sq + 5, ty); ty += rh;
+    c.fillStyle = PIE[key]; c.strokeStyle = INK; c.lineWidth = 1.3; c.beginPath(); c.roundRect(tx, ty - sq / 2, sq, sq, 2); c.fill(); c.stroke();
+    font(c, ph ? 9.5 : 10.5 * k, key === 'S' ? 900 : 700); c.fillStyle = key === 'S' ? '#b26a00' : INK; c.fillText(t, tx + sq + 5, ty); ty += rh;
   }
   if (ph) {
-    font(c, 9, 600); c.fillStyle = riboLim ? PIE.R : PIE.E; c.fillText('limit: ' + (riboLim ? 'ribosomes' : 'enzymes'), tx, ty + 1);
+    font(c, 9, 800); c.fillStyle = INK; c.fillText('limit: ' + (riboLim ? 'ribosomes' : 'enzymes'), tx, ty + 1);
   } else {
-    ty += 3 * k;
+    ty += 2 * k;
     for (const [t, v, col, isLim] of [['ribosomes can build', l.tl, PIE.R, riboLim], ['enzymes can supply', l.nl, PIE.E, !riboLim]]) {
-      c.fillStyle = 'rgba(255,255,255,.08)'; c.beginPath(); c.roundRect(tx, ty, tw, 5 * k, 2.5 * k); c.fill();
-      c.globalAlpha = isLim ? 1 : .45; c.fillStyle = col; c.beginPath(); c.roundRect(tx, ty, Math.max(2, tw * Math.min(1, v / .6)), 5 * k, 2.5 * k); c.fill(); c.globalAlpha = 1;
-      font(c, 9.5 * k, isLim ? 700 : 500); c.fillStyle = isLim ? '#ffffff' : '#9fb0c8'; c.fillText(t, tx, ty + 13 * k);
-      if (isLim) { const w = c.measureText(t).width; font(c, 8.5 * k, 700); const tg = 'LIMITS', tgw = c.measureText(tg).width + 8 * k; if (tx + w + 6 * k + tgw <= p.x + p.w - 6 * k) { c.fillStyle = 'rgba(255,209,102,.18)'; c.beginPath(); c.roundRect(tx + w + 6 * k, ty + 13 * k - 6 * k, tgw, 12 * k, 6 * k); c.fill(); c.fillStyle = '#ffd166'; c.fillText(tg, tx + w + 10 * k, ty + 13 * k); } }
+      const bw = Math.max(3, tw * Math.min(1, v / .6));
+      c.fillStyle = '#eef2f4'; c.beginPath(); c.roundRect(tx, ty, tw, 6 * k, 3 * k); c.fill();
+      c.globalAlpha = isLim ? 1 : .5; c.fillStyle = col; c.beginPath(); c.roundRect(tx, ty, bw, 6 * k, 3 * k); c.fill();
+      c.strokeStyle = INK; c.lineWidth = 1.2; c.stroke(); c.globalAlpha = 1;
+      font(c, 9.5 * k, isLim ? 900 : 700); c.fillStyle = isLim ? INK : '#78909c'; c.fillText(t, tx, ty + 14 * k);
+      if (isLim) { const w = c.measureText(t).width; font(c, 8 * k, 900); const tg = 'LIMITS', tgw = c.measureText(tg).width + 8 * k; if (tx + w + 5 * k + tgw <= p.x + p.w - 5 * k) { c.fillStyle = C.atp; c.strokeStyle = INK; c.lineWidth = 1.2; c.beginPath(); c.roundRect(tx + w + 5 * k, ty + 14 * k - 6.5 * k, tgw, 13 * k, 6.5 * k); c.fill(); c.stroke(); c.fillStyle = INK; c.fillText(tg, tx + w + 9 * k, ty + 14.5 * k); } }
       ty += 22 * k;
     }
   }
-  font(c, ph ? 10.5 : 12 * k, 700); c.fillStyle = '#ffe9a8'; c.textAlign = 'left';
+  font(c, ph ? 10.5 : 12 * k, 900); c.fillStyle = INK; c.textAlign = 'left';
   const msg = m > .005 ? (ph ? 'doubling ' : 'Cells double every ') + hm(LN2 / m) : 'Cells are not growing';
   c.fillText(msg, p.x + (ph ? 9 : 12 * k), p.y + p.h - (ph ? 10 : 13 * k));
 }
@@ -675,10 +737,10 @@ CG.registerLevel({
   intro: `<p>Your cell from level 1 has divided. You pick up the mother and her daughter and set them on a fresh <b>agar plate</b> — a jelly with 2 % glucose (~110 mM), peptone and yeast extract — at 30 °C.</p>
     <p>In about two days these two cells will become a <b>colony</b> you can see with the naked eye: close to <b>a million cells, about 1 mm across</b>. Steer the population through every stage of the classic growth curve.</p>
     <ul><li><b>Click cells waiting at START</b> (yellow marker) to make them bud. Later a gene automates this.</li>
-    <li>Steer the <b>proteome</b> (bottom right): how much protein each cell puts into ribosomes, metabolic enzymes or stress protection decides how fast it grows — and how well it survives.</li>
-    <li>Your <b>growth curve</b> (bottom left) records lag, exponential, diauxic and stationary phases as they happen.</li>
+    <li>Steer the <b>proteome</b> (pie chart card): how much protein each cell puts into ribosomes, metabolic enzymes or stress protection decides how fast it grows — and how well it survives.</li>
+    <li>Your <b>growth curve</b> card records lag, exponential, diauxic and stationary phases as they happen.</li>
     <li><b>ATP</b> pays for gene programmes in the <b>Genome</b> panel. Click anything to learn what it really is.</li></ul>
-    <p style="color:#93a4bf;font-size:13px">The strain is haploid, like the cell in level 1. 1 s of play ≈ 10 min of real time. Cells are drawn to scale — watch the scale bar as the colony grows.</p>`,
+    <p style="color:#546e7a;font-size:13px">The strain is haploid, like the cell in level 1. 1 s of play ≈ 10 min of real time. Cells are drawn to scale — watch the scale bar as the colony grows.</p>`,
 
   phase() {
     const p = S.phase, l = lam();
@@ -705,22 +767,22 @@ CG.registerLevel({
     for (let i = 0; i < 80; i++) S.eField.push({ a: U.rand(TAU), rr: U.rand(1.05, 2.4) });
     for (let i = 0; i < 420; i++) S.speck.push({ u: Math.sqrt(Math.random()), a: U.rand(TAU), h: Math.random(), h2: Math.random() });
 
-    g.res.def('cells', { name: 'Cells', short: 'cells', v: 2, color: '#f2d58a', fmt: fmtN, desc: 'Living yeast cells in the colony. 20 doublings take 2 cells to ~2 million.' })
-      .def('atp', { name: 'ATP', v: 20, color: '#ffe14d', fmt: fmtN, desc: 'Energy the colony can divert to new gene programmes. 1 unit ≈ 10¹⁰ ATP molecules; a fermenting cell makes very roughly that much every few minutes. (Real cells do not bank ATP — the pool turns over in seconds — so this is a running budget, not a store.)' })
-      .def('glc', { name: 'Glucose (local)', short: 'glc', v: G0, cap: G0, color: '#7CFC8A', fmt: v => (v < 10 ? v.toFixed(1) : Math.round(v)) + ' mM', desc: 'Glucose in the agar within reach of the colony. YPD plates contain 2 % glucose ≈ 110 mM.' })
-      .def('eth', { name: 'Ethanol', short: 'EtOH', v: 0, cap: 200, color: '#d9b8ff', fmt: v => Math.round(v) + ' mM', desc: 'Ethanol made by fermentation even though oxygen is plentiful (the Crabtree effect). Once glucose is gone the colony eats it.' });
+    g.res.def('atp', { name: 'ATP', v: 20, color: C.atp, fmt: fmtN, desc: 'Energy the colony can divert to new gene programmes. 1 unit ≈ 10¹⁰ ATP molecules; a fermenting cell makes very roughly that much every few minutes. (Real cells do not bank ATP — the pool turns over in seconds — so this is a running budget, not a store.)' })
+      .def('cells', { name: 'Cells', short: 'cells', v: 2, color: C.cyto2, fmt: fmtN, desc: 'Living yeast cells in the colony. 20 doublings take 2 cells to ~2 million.' })
+      .def('glc', { name: 'Glucose (local)', short: 'glc', v: G0, cap: G0, color: C.glucose, fmt: v => (v < 10 ? v.toFixed(1) : Math.round(v)) + ' mM', desc: 'Glucose in the agar within reach of the colony. YPD plates contain 2 % glucose ≈ 110 mM.' })
+      .def('eth', { name: 'Ethanol', short: 'EtOH', v: 0, cap: 200, color: C.ethanol, fmt: v => Math.round(v) + ' mM', desc: 'Ethanol made by fermentation even though oxygen is plentiful (the Crabtree effect). Once glucose is gone the colony eats it.' });
 
     /* ---- stations ---- */
     mk({ id: 'curve', name: 'Growth curve', noLabel: true, r: 1, info: curveInfo });
     const PN = { R: ['Ribosomes', 'click: +5 % ribosomes (from enzymes)', clickR], E: ['Metabolic enzymes', 'click: +5 % enzymes (from ribosomes)', clickE], S: ['Stress proteins', 'click: cycle medium → low → high', clickS], Q: ['Housekeeping proteins', 'fixed share', null] };
     for (const k of ['R', 'E', 'S', 'Q']) mk({ id: 'p' + k, name: PN[k][0], tip: PN[k][1], noLabel: true, hidden: true, r: 1,
       ready: () => adviceNow() === 'p' + k, onClick: PN[k][2] ? () => PN[k][2]() : null, info: () => protInfo(k) });
-    mk({ id: 'centre', name: 'Colony centre', hidden: true, r: 5, ready: () => g.obj.i === 8 && !S.seenCentre, onClick: () => { S.seenCentre = true; g.learn('c_gradients'); }, info: centreInfo });
-    mk({ id: 'rim', name: 'Growing rim', hidden: true, r: 2, ready: () => g.obj.i === 8 && !S.seenRim, onClick: () => { S.seenRim = true; g.learn('c_gradients'); }, info: rimInfo });
-    mk({ id: 'agar', name: 'Agar plate (YPD, 2 % glucose)', short: 'agar · 2 % glucose', r: 2, info: agarInfo, ready: () => g.obj.i === 16 && !S.woken, onClick: () => { if (g.obj.i === 16 && !S.woken) wake(); } });
+    mk({ id: 'centre', name: 'Colony centre', short: 'centre', hidden: true, r: 5, ready: () => g.obj.i === 8 && !S.seenCentre, onClick: () => { S.seenCentre = true; g.learn('c_gradients'); }, info: centreInfo });
+    mk({ id: 'rim', name: 'Growing rim', short: 'Growing rim', upgrade: 'HXT', hidden: true, r: 2, ready: () => g.obj.i === 8 && !S.seenRim, onClick: () => { S.seenRim = true; g.learn('c_gradients'); }, info: rimInfo });
+    mk({ id: 'agar', name: 'Agar plate (YPD, 2 % glucose)', short: 'agar (2 % glucose)', r: 2, info: agarInfo, ready: () => g.obj.i === 16 && !S.woken, onClick: () => { if (g.obj.i === 16 && !S.woken) wake(); } });
     mk({ id: 'sig', name: 'Nutrient signalling in a cell', tip: 'Snf1 · Mig1 · Rim15', noLabel: true, hidden: true, r: 2,
       ready: () => !S.sigBusy && ((S.phase === 'diauxic' && !S.snf1) || (S.phase === 'stat' && !S.rim15)), onClick: sigClick, info: sigInfo });
-    mk({ id: 'bac', name: 'Bacillus subtilis colony', noLabel: true, hidden: true, r: 5, info: bacInfo });
+    mk({ id: 'bac', name: 'Bacillus subtilis colony', short: 'Bacillus', upgrade: 'PMA', hidden: true, r: 5, info: bacInfo });
 
     /* ---- founders ---- */
     newCell({ x: -2.1, y: 0, r: 2.4, r0: 2.4, rS: 2.45, scars: [U.deg(40), 0], founder: true, p: .5, g1: .2 });
@@ -772,15 +834,15 @@ CG.registerLevel({
     const pct = (v, t) => [Math.round(Math.min(1, v / t) * 100), 100];
     g.obj.set([
       { text: 'Meet the founder: click the mother cell', why: 'The big cell is your cell from level 1; the small one is the daughter she made there.', target: 'cell0',
-        hint: 'Click the <b>founder</b> (yellow marker) and read about her in the inspector on the left. Count her bud scars.', check: () => S.inspected },
-      { text: 'Pass START: click a cell with a yellow marker', why: 'A cell that has grown big enough in G1 can commit to division. Here, you make that call.',
+        hint: 'Click the <b>founder</b> (yellow marker) and read about her in the info card. Count her bud scars.', check: () => S.inspected },
+      { text: 'Pass START: tap a cell with a marker', why: 'A cell that has grown big enough in G1 can commit to division. Here, you make that call.',
         hint: 'When a cell is big enough it waits at <b>START</b> (yellow marker). Click it: a bud appears right next to its last bud scar.', check: () => S.stats.starts >= 1 },
       { text: 'Grow to 16 cells', why: 'Keep clicking cells at START. Mothers are ready again quickly; small daughters need longer.',
         hint: 'Click every cell with a yellow marker. Watch the <b>growth curve</b> climb in steps: 2 → 4 → 8 → 16.',
         check: () => S.N >= 16, progress: () => [Math.min(16, Math.floor(S.N)), 16], onDone: () => g.learn('c_growth') },
-      { text: 'Express <i>CLN3</i>: cells pass START on their own', why: 'Genome panel (right) → <i>CLN3</i>.',
-        hint: 'Open the <b>Genome</b> panel on the right and express <i>CLN3</i> (40 ATP).', check: () => lv('CLN3') >= 1 },
-      { text: 'More ribosomes: get the cell doubling time ≤ 2 h', why: 'Click the tan <b>ribosome</b> slice of the proteome pie (bottom right).', target: 'pR',
+      { text: 'Express <i>CLN3</i>: automatic START', why: 'Buy <i>CLN3</i> in the bar below (or 🧬 Genome): cells then pass START on their own.',
+        hint: 'Open the <b>Genome</b> panel and express <i>CLN3</i> (40 ATP).', check: () => lv('CLN3') >= 1 },
+      { text: 'More ribosomes: doubling time ≤ 2 h', why: 'Tap the tan <b>ribosome</b> slice of the proteome pie.', target: 'pR',
         hint: 'Growth is limited by how much protein ribosomes can make. Click the <b>ribosome slice</b> of the proteome pie to give them a bigger share.',
         onStart: () => g.learn('c_growthlaw'), check: () => S.phase !== 'lag' && lam() >= LN2 / 2 - 1e-6, progress: () => pct(lam(), LN2 / 2) },
       { text: 'Grow a microcolony of 64 cells', why: 'Each doubling doubles the colony. Watch the scale bar as the view zooms out.',
@@ -788,23 +850,23 @@ CG.registerLevel({
         onStart: () => { S.seek = true; g.obj.addSide({ id: 'seek', text: 'Find the founder among her descendants', hint: 'She is the <b>biggest</b> cell, with the most bud scars: mothers grow a little with every division.',
           check: () => S.found, onDone: () => g.toast('Found her: ' + S.fd.scars + ' bud scars already. Every daughter you see started with none.', 'good') }); },
         onDone: () => { g.obj.removeSide('seek'); g.learn('c_ageing'); } },
-      { text: 'Express <i>SFP1 · IFH1</i> and reach a ≤ 105-min doubling', why: 'Then rebalance: fewer stress proteins, more ribosomes — but not so many that the enzymes cannot feed them.',
+      { text: 'Express <i>SFP1·IFH1</i>; doubling ≤ 105 min', why: 'Then rebalance: fewer stress proteins, more ribosomes — but no more than the enzymes can feed.',
         hint: 'Express <i>SFP1 · IFH1</i>, then tune the pie: the bar marked <b>limits growth</b> tells you which side is the bottleneck. Lower stress to <b>low</b>, raise ribosomes until the two bars meet.',
         check: () => lv('SFP') >= 1 && lam() >= LN2 / 1.75 - 1e-6, progress: () => [(lv('SFP') >= 1) + (lam() >= LN2 / 1.75 - 1e-6), 2] },
       { text: 'Grow to 2,000 cells', why: 'The colony piles up into a dome; from above you see only its top layer.',
         hint: 'Zoom in (scroll wheel, or pinch on a touch screen) to see single cells in the colony.', check: () => S.N >= 2000, progress: () => [Math.min(2000, Math.floor(S.N)), 2000] },
       { text: 'Inspect the colony rim and its centre', why: 'Click both and compare what the cells are doing.',
         hint: 'Click the <b>growing rim</b> and the <b>colony centre</b>. Food reaches them very differently.', check: () => S.seenRim && S.seenCentre, progress: () => [S.seenRim + S.seenCentre, 2] },
-      { text: 'Grow to 100,000 cells', why: 'Look at the ethanol counter: the colony ferments glucose even though air is all around it — the Crabtree effect.',
+      { text: 'Grow to 100,000 cells', why: 'Watch the ethanol counter: the colony ferments glucose even with air all around — the Crabtree effect.',
         hint: 'Exponential growth: every doubling adds as many cells as all previous doublings together. Ethanol piles up in the agar.',
         onStart: () => g.learn('c_crabtree'), check: () => S.N >= 1e5 || S.phase !== 'log', progress: () => [Math.round(Math.log2(Math.max(2000, S.N) / 2000) * 10), Math.round(Math.log2(50) * 10)] },
-      { text: 'Glucose runs out: activate Snf1', why: 'Wait until the glucose is gone, then click the signalling cell (top left).', target: 'sig',
+      { text: 'Glucose runs out: activate Snf1', why: 'Wait until the glucose is gone, then tap the round signalling cell.', target: 'sig',
         hint: 'Growth slows as glucose runs out. When the <b>signalling cell</b> gets a yellow marker, click it to activate the energy sensor Snf1.',
         check: () => S.snf1, progress: () => [Math.round(G0 - res('glc')), G0] },
-      { text: 'Rewire metabolism: express <i>HAP4</i>, <i>ADR1</i> and <i>CAT8</i>', why: 'Respiration, ethanol uptake, and making sugars from 2-carbon units. Growth on ethanol needs all three.',
+      { text: 'Rewire: express <i>HAP4</i>, <i>ADR1</i>, <i>CAT8</i>', why: 'Respiration, ethanol uptake, and making sugars from 2-carbon units. Growth on ethanol needs all three.',
         hint: 'The colony is stuck in the <b>diauxic lag</b>. Express the three programmes in the Genome panel to start eating ethanol.',
         check: () => lv('HAP4') && lv('ADR1') && lv('CAT8'), progress: () => [lv('HAP4') + lv('ADR1') + lv('CAT8'), 3] },
-      { text: 'Rebalance the proteome for ethanol: doubling ≤ 5 h', why: 'Ethanol is a poor food. Too many ribosomes now just wait for building blocks.',
+      { text: 'Rebalance for ethanol: doubling ≤ 5 h', why: 'Ethanol is a poor food. Too many ribosomes now just wait for building blocks.',
         hint: 'Check which bar <b>limits growth</b>. On ethanol the enzymes are the bottleneck: shift protein from ribosomes to <b>metabolic enzymes</b>.',
         check: () => S.phase === 'post' && lam() >= LN2 / 5, progress: () => pct(lam(), LN2 / 5) },
       { text: 'Ethanol is gone: activate Rim15', why: 'Slow respiratory growth uses up the ethanol. Then the cell signals for quiescence.', target: 'sig',
@@ -815,7 +877,7 @@ CG.registerLevel({
       { text: 'Survive the plate drying out', why: 'Quiescent, trehalose-loaded cells can survive drying that kills growing cells.',
         hint: 'Keep stress protection on <b>high</b> and wait it out.', onStart: startDry,
         check: () => S.dryT >= DRY_T, progress: () => [Math.floor(S.dryT), DRY_T] },
-      { text: 'Wake them up: drip fresh glucose onto the agar', why: 'Quiescent cells can wait for months. Feed them and see how fast they restart.', target: 'agar',
+      { text: 'Wake them: drip glucose onto the agar', why: 'Quiescent cells can wait for months. Feed them and see how fast they restart.', target: 'agar',
         hint: 'Click the <b>agar</b> next to the colony to add a drop of glucose solution.', check: () => S.woken },
       { text: 'Back to growth: rebalance the proteome', why: 'Protection is no longer needed. Give the protein back to ribosomes and enzymes.',
         hint: 'Lower <b>stress</b> to low and raise <b>ribosomes</b> again. Watch the growth curve: a second lag, then a new climb.',
@@ -907,11 +969,12 @@ CG.registerLevel({
     if (S.sampT <= 0) { S.sampT = .4; S.curve.push({ h: bioH(), n: Math.log10(Math.max(1, S.N)), G: res('glc'), E: res('eth') }); if (S.curve.length > 4000) S.curve.splice(0, 1000); }
   },
 
-  bg(c, _, W, H) {
-    const gr = c.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * .75);
-    gr.addColorStop(0, '#112a26'); gr.addColorStop(1, '#07120f'); c.fillStyle = gr; c.fillRect(0, 0, W, H);
-    if (S.dry) { c.fillStyle = `rgba(90,62,24,${.45 * S.dryT / DRY_T})`; c.fillRect(0, 0, W, H); }
-    if (S.temp > 30.5) { c.fillStyle = `rgba(255,80,40,${(S.temp - 30) / 10 * .14})`; c.fillRect(0, 0, W, H); }
+  bg(c, _, W, H) {                                         /* warm cream agar; drying turns it tan, heat tints it warm */
+    measureHud();
+    const gr = c.createRadialGradient(W / 2, H * .45, 0, W / 2, H * .45, Math.max(W, H) * .75);
+    gr.addColorStop(0, '#fff7dc'); gr.addColorStop(1, '#fde7ad'); c.fillStyle = gr; c.fillRect(0, 0, W, H);
+    if (S.dry) { c.fillStyle = `rgba(214,160,90,${.4 * S.dryT / DRY_T})`; c.fillRect(0, 0, W, H); }
+    if (S.temp > 30.5) { c.fillStyle = `rgba(255,110,80,${(S.temp - 30) / 10 * .14})`; c.fillRect(0, 0, W, H); }
   },
   drawBack(c) {
     setWorld(); followCam(); placeAgar();                  // also here, so a resize while paused re-frames at once
@@ -921,8 +984,6 @@ CG.registerLevel({
     if (!st.sig.hidden) drawSig(c);
   },
   drawFront(c) {
-    let hh = 58; try { const e = document.getElementById('hint'); if (e && typeof e.offsetHeight === 'number') hh = e.offsetHeight; } catch (err) {}
-    S.hb = S.hb == null ? hh : U.approach(S.hb, hh, Math.max(1, Math.abs(hh - S.hb)) * .12);
     c.save(); c.setTransform(g.dpr, 0, 0, g.dpr, 0, 0);
     const L = layout();
     drawCurve(c, L.curve);

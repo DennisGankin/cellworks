@@ -4,14 +4,28 @@
    additionally shown in magnified insets (×25) that carry their own scale bars. Molecules and ions are enlarged glyphs. */
 (function () {
 'use strict';
-const { U, D } = CG, TAU = U.TAU;
+const { U, D } = CG, TAU = U.TAU, INK = CG.INK, P = D.C;
 
-/* ---------- palette (consistent with level 1: ATP yellow, glucose green, nucleus violet, mitochondria orange-red, ER teal, Golgi amber) ---------- */
+/* ---------- palette: the shared "Petri Pop" colours (draw.js) + a few level-local pastels for what the palette lacks ---------- */
 const C = {
-  na: '#ff6b8b', k: '#a78bfa', ca: '#5ee7ff', cl: '#b6f36b', mg: '#e5e7eb', glu: '#ffa94d', gln: '#ffd9a0', gaba: '#93c5fd',
-  atp: '#ffe14d', glc: '#7CFC8A', mem: '#8ccfff', cyt: '#163552', myelin: '#efe6d2', astro: '#f59ec8', oligo: '#c4b5fd',
-  other: '#c9b6ff', er: '#4fd6b4', golgi: '#e0b040', nav: '#ff6b8b', camk: '#ffcf5c',
+  na: P.na, k: P.k, ca: P.ca, cl: P.cl, mg: '#ffffff', glu: P.glutamate, gln: '#ffd08a', gaba: '#5b8def',
+  atp: P.atp, glc: P.glucose, cyt: P.cyto1, cyt0: '#c8f1ff', myelin: '#fff3c4', myelinL: '#f2d98a',
+  astro: '#ff9ccf', astroL: '#ffd0e8', oligo: '#b59cff', oligoL: '#ded3ff', other: '#c7a8ff', otherL: '#e6dbff',
+  er: P.er, golgi: P.golgi, nav: P.na, camk: P.atp, psd: '#7a5cf0', ves: '#ffffff',
+  bg0: '#f6f3ff', bg1: '#e9e3ff', bg2: '#d6ccf7', pil: '#c9bdf0', rbc: '#f0465a', plasma: '#ffdfe3', vessel: '#ffb3c0', inset: '#fbf9ff',
 };
+/* outline helpers: ow(n) = n screen px; thin() keeps tiny glyphs from turning into ink blobs; minW() gives thin tubes a body at low zoom */
+const ow = n => D.ow(n);
+const thin = (n, size, k) => Math.min(D.ow(n), size * (k || .35));
+const minW = (w, px) => Math.max(w, px * g.px);
+/* tube along the current path: ink outline, then the fill colour on top */
+function tube(c, w, fill, o) { c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = INK; c.lineWidth = w + 2 * (o == null ? ow(2.5) : o); c.stroke(); c.strokeStyle = fill; c.lineWidth = w; c.stroke(); }
+/* cartoon vesicle: white ball, ink rim, coloured cargo */
+function mrnaTk(c, t) { const m = mag(1.4, 16); D.mrna(c, t.x, t.y, 1.4 * m, P.mrna, t.age * 5); }
+function ves(c, x, y, r, cargo, rim) {
+  D.circle(c, x, y, r, C.ves, rim || INK, thin(1.4, r, .28));
+  if (cargo) D.circle(c, x, y, r * .48, cargo);
+}
 
 /* ---------- geometry (µm) ---------- */
 const SOMA = [[0, -17], [10, -5], [13, 9], [-13, 9], [-10, -5]];   // pyramid-shaped soma, ~25 µm, apex pointing to the pia (up)
@@ -54,9 +68,9 @@ const res = id => g.res.get(id);
 function proc(s, cfg) {
   s.jobs = []; s.cfg = cfg;
   s.tryStart = manual => {
-    if (s.jobs.length >= cfg.cap()) { if (manual) g.floatText(s.x, s.y - s.r * 1.2, 'Busy…', '#cbd5e1'); return false; }
+    if (s.jobs.length >= cfg.cap()) { if (manual) g.floatText(s.x, s.y - s.r * 1.2, 'Busy…', '#fff'); return false; }
     const no = cfg.can();
-    if (no !== true) { if (manual) { g.floatText(s.x, s.y - s.r * 1.2, no, '#ff9a9a'); CG.sfx('bad'); } return false; }
+    if (no !== true) { if (manual) { g.floatText(s.x, s.y - s.r * 1.2, no, P.bad); CG.sfx('bad'); } return false; }
     const job = { t: 0, dur: cfg.time() }; cfg.start(job); s.jobs.push(job); return true;
   };
   s.onClick = () => s.tryStart(true);
@@ -81,31 +95,43 @@ function somaPath(c) {
   for (let i = 0; i < n; i++) { const m = mid(P[i], P[(i + 1) % n]); c.quadraticCurveTo(P[i][0], P[i][1], m[0], m[1]); }
   c.closePath();
 }
+/* cartoon mitochondrion: ink-rimmed orange capsule with pale cristae */
 function mitoC(c, x, y, len, w, rot, hot) {
   c.save(); c.translate(x, y); c.rotate(rot || 0); c.lineCap = 'round';
-  c.strokeStyle = '#ffab7a'; c.lineWidth = w; c.beginPath(); c.moveTo(-len / 2, 0); c.lineTo(len / 2, 0); c.stroke();
-  c.strokeStyle = hot ? '#d4583a' : '#9a3f2a'; c.lineWidth = w * .72; c.stroke();
-  c.strokeStyle = '#ffb38a'; c.lineWidth = w * .1; c.lineCap = 'butt';
-  const n = Math.max(2, Math.round(len / (w * .55)));
-  for (let i = 1; i < n; i++) { const xx = -len / 2 + len * i / n, sg = i % 2 ? 1 : -1; c.beginPath(); c.moveTo(xx, sg * w * .34); c.lineTo(xx, -sg * w * .05); c.stroke(); }
+  c.beginPath(); c.moveTo(-len / 2, 0); c.lineTo(len / 2, 0);
+  c.strokeStyle = INK; c.lineWidth = w + 2 * thin(2, w, .2); c.stroke();
+  c.strokeStyle = hot === 'off' ? '#d9b8ad' : hot ? '#ff6a45' : P.mito; c.lineWidth = w; c.stroke();
+  if (w * g.scale > 5) {
+    c.strokeStyle = P.mitoIn; c.lineWidth = w * .16; c.lineJoin = 'round'; c.beginPath();
+    const n = Math.max(2, Math.round(len / (w * (len > 4 * w ? .3 : .5))));
+    for (let i = 0; i <= n; i++) { const xx = -len / 2 + len * i / n * .9 + len * .05, yy = (i % 2 ? 1 : -1) * w * .2; i ? c.lineTo(xx, yy) : c.moveTo(xx, yy); }
+    c.stroke();
+  }
   c.restore();
 }
 function glyphRcp(c, x, y, ang, s, col, open) {   // ion channel / receptor spanning a membrane; ang = outward direction
   c.save(); c.translate(x, y); c.rotate(ang);
-  c.fillStyle = col; c.strokeStyle = 'rgba(0,0,0,.5)'; c.lineWidth = g.px;
+  c.fillStyle = col; c.strokeStyle = INK; c.lineWidth = thin(1.5, s, .09);
   const gap = open ? s * .16 : s * .04;
   for (const sg of [-1, 1]) { c.beginPath(); c.roundRect(-s * .45, sg > 0 ? gap : -gap - s * .32, s * 1.1, s * .32, s * .12); c.fill(); c.stroke(); }
   c.restore();
 }
+/* glyph magnification: small molecules are drawn at least ~px screen pixels across (they are enlarged glyphs anyway) */
+const mag = (size, px) => Math.max(1, px * g.px / size);
 function kinesin(c, x, y, ph, cargo) {             // two-headed motor stepping along the microtubule, cargo on top
+  const m = mag(.5, 6); c.save(); c.translate(x, y); c.scale(m, m);
   const step = Math.sin(ph * 10) * .22;
-  c.strokeStyle = '#9be7ff'; c.lineWidth = .14; c.beginPath(); c.moveTo(x, y + .28); c.lineTo(x, y - .25); c.stroke();
-  D.circle(c, x - .16 + step, y + .36, .13, '#9be7ff'); D.circle(c, x + .16 - step, y + .36, .13, '#6fc8e8');
-  cargo(c, x, y - .55);
+  c.beginPath(); c.moveTo(0, .28); c.lineTo(0, -.25); tube(c, .1, '#4fc3f7', thin(1, .1, .5) / m);
+  D.circle(c, -.16 + step, .36, .14, '#4fc3f7', INK, thin(1.2, .14, .3) / m); D.circle(c, .16 - step, .36, .14, '#27b6e6', INK, thin(1.2, .14, .3) / m);
+  cargo(c, 0, -.55);
+  c.restore();
 }
 
 /* ---------- molecules & ions ---------- */
-const dotDraw = (col, r) => (c, t) => D.circle(c, t.x, t.y, r, col, 'rgba(0,0,0,.35)', g.px);
+function ionDot(c, x, y, r, col) { r = Math.max(r, 2.6 * g.px); D.circle(c, x, y, r, col, INK, thin(1.5, r, .4)); }
+const dotDraw = (col, r) => (c, t) => ionDot(c, t.x, t.y, r, col);
+/* a travelling voltage / Ca²⁺ pulse: a bright ink-rimmed blob with a highlight (no glow) */
+function blob(c, x, y, r, col) { D.circle(c, x, y, r, col, INK, ow(2.2)); D.circle(c, x - r * .3, y - r * .3, r * .3, 'rgba(255,255,255,.75)'); }
 function ions(n, col, from, to, dur, r, spread, delay) {
   for (let i = 0; i < n; i++) {
     const t = g.token({ x: from.x + U.rand(-spread, spread), y: from.y + U.rand(-spread, spread), draw: dotDraw(col, r) });
@@ -137,34 +163,56 @@ const VIEWS = {
   ais:    { d: [18, 4, 78, 46],    p: [17, 5, 74, 46] },
   input:  { d: [-72, -59, 70, 66], p: [-73, -63, 54, 54], side: 1 },
   output: { d: [266, 20, 66, 70],  p: [262, 20, 54, 54], side: 1 },
-  axon:   { d: [118, 6, 252, 76],  p: [122, 16, 206, 64] },
+  axon:   { d: [118, 6, 252, 76],  p: [106, 14, 240, 64] },
   all:    { d: [95, -14, 410, 172], p: [95, -14, 410, 172] },
 };
 const NAV = [['input', 'Input', ['spine', 'astroIn', 'pre']], ['cell', 'Soma', ['glut3', 'mito', 'nak', 'ais']], ['axon', 'Axon', []], ['output', 'Output', ['bouton', 'endo', 'vglut', 'astro']], ['all', 'All', []]];
+/* where the floating HUD sits (read from the DOM; falls back to g.safe when there is no DOM, e.g. in the smoke test) */
+function hudBottom(id) {
+  try { const e = document.getElementById(id), r = e && e.getBoundingClientRect(); const b = r && r.bottom; return typeof b === 'number' && isFinite(b) && r.height > 0 ? b : 0; } catch (e) { return 0; }
+}
+function hudLeft(id) {
+  try { const e = document.getElementById(id), r = e && e.getBoundingClientRect(); const b = r && r.left; return typeof b === 'number' && isFinite(b) && r.height > 0 ? b : 9999; } catch (e) { return 9999; }
+}
+/* top of the free strip under the HUD: desktop = under the resources (left column), phone = under the goal chip + bubble */
+function topFree(col) {
+  const now = performance.now(), k = col ? 1 : 0;
+  S.tfC = S.tfC || [{ t: -1e9 }, { t: -1e9 }];
+  if (now - S.tfC[k].t < 120 && S.tfC[k].W === g.W) return S.tfC[k].v;
+  const v = topFree0(col); S.tfC[k] = { t: now, v, W: g.W }; return v;
+}
+function topFree0(col) {
+  const res = hudBottom('hud-tl'), goal = hudBottom('goal'), sTop = g.safe.top || 0;
+  if (col) { const gl = hudLeft('goal'); return Math.max(res, sTop, gl < 300 ? goal : 0, 52) + 10; }
+  return Math.max(res, goal, sTop, 52) + 8;
+}
 function scopeBox() {
-  if (phone()) return { x: 8, y: 8, w: Math.round(U.clamp(g.W * .5, 168, 210)), h: 74, mini: true };
-  return { x: 12, y: 12, w: 262, h: 128, mini: false };
+  if (phone()) return { x: 8, y: Math.round(topFree(false)), w: Math.round(U.clamp(g.W * .5, 168, 210)), h: 70, mini: true };
+  return { x: 12, y: Math.round(topFree(true)), w: 272, h: 118, mini: false };
 }
 function navBoxes() {
   const sb = scopeBox(), out = [];
   if (sb.mini) {                                   // phone: 3 + 2 chips to the right of the mini scope
-    const x0 = sb.x + sb.w + 8, cw = (g.W - 8 - x0 - 8) / 3, ch = 33;
-    NAV.forEach((n, i) => { const r = i < 3 ? 0 : 1, c = i < 3 ? i : i - 3; out.push({ n, x: x0 + c * (cw + 4), y: sb.y + r * (ch + 8), w: cw, h: ch }); });
-  } else {                                         // desktop: one row under the ion legend
-    let x = sb.x; const y = sb.y + sb.h + 36;
-    NAV.forEach(n => { const w = n[1].length * 7 + 26; out.push({ n, x, y, w, h: 24 }); x += w + 5; });
+    const x0 = sb.x + sb.w + 8, cw = (g.W - 8 - x0 - 8) / 3, ch = 30;
+    NAV.forEach((n, i) => { const r = i < 3 ? 0 : 1, c = i < 3 ? i : i - 3; out.push({ n, x: x0 + c * (cw + 4), y: sb.y + 2 + r * (ch + 8), w: cw, h: ch }); });
+  } else {                                         // desktop: one row of chunky pills under the ion legend, filling the scope's width
+    const y = sb.y + sb.h + 44, gap = 6, tw = NAV.map(n => n[1].length * 7.2), pad = (sb.w - gap * (NAV.length - 1) - tw.reduce((a, b) => a + b, 0)) / NAV.length;
+    let x = sb.x; NAV.forEach((n, i) => { const w = tw[i] + pad; out.push({ n, x, y, w, h: 28 }); x += w + gap; });
   }
   return out;
 }
-function margins(v) {
-  if (phone()) { const sb = scopeBox(); return { t: sb.y + sb.h + 10, b: 78, l: 6, r: 6 }; }
-  const nb = navBoxes(), nr = nb[nb.length - 1];
-  return { t: v && v.side ? nr.y + nr.h + 16 : 44, b: 86, l: 24, r: 24 };     // insets sit below the scope / view buttons
+/* free screen area for framing views: below the HUD, above the purchase bar, right of the scope column on desktop */
+function margins() {
+  const bot = (g.safe.bottom || 0) + 12;
+  if (phone()) { const nb = navBoxes(), nr = nb[nb.length - 1], sb = scopeBox(); return { t: Math.max(sb.y + sb.h, nr.y + nr.h) + 12, b: bot, l: 6, r: 8 }; }
+  const sb = scopeBox();
+  return { t: topFree(false) + 6, b: bot + 8, l: sb.x + sb.w + 18, r: 24 };
 }
 /* screen rects of the level's own UI (scope, legend, view buttons): world labels and badges are not drawn under them */
 function uiRects() {
-  const B = scopeBox(), r = [[B.x, B.y, B.w, B.h + (B.mini ? 0 : 30)]];
-  for (const n of navBoxes()) r.push([n.x, n.y, n.w, n.h]);
+  const B = scopeBox(), r = [[B.x, B.y, B.w, B.h + (B.mini ? 0 : 40)]];
+  for (const n of navBoxes()) r.push([n.x, n.y, n.w, n.h + 4]);
+  if (!phone()) { const b = hudBottom('hud-status'); if (b) r.push([0, b - 50, 240, 54]); }
   return r;
 }
 function underUI(sx, sy, hw, hh) { for (const r of uiRects()) if (sx + hw > r[0] - 4 && sx - hw < r[0] + r[2] + 4 && sy + hh > r[1] - 4 && sy - hh < r[1] + r[3] + 4) return true; return false; }
@@ -174,12 +222,22 @@ function lbl(text, x, y, o) {
   if (underUI(cx, sy, tw / 2, size * .6)) return;
   g.label(text, x, y, o);
 }
+/* screenshots (?demo=N) fast-forward without real frames: jump the camera instead of gliding so the framing can be checked */
+const DEMO = (() => { try { return /[?&]demo=/.test(location.search); } catch (e) { return false; } })();
 function frameBox(b, v, smooth) {
-  const M = margins(v), base = Math.min(g.W / g.world.w, g.H / g.world.h);
+  const M = margins(), base = g.scale / g.cam.z;
   const uw = Math.max(80, g.W - M.l - M.r), uh = Math.max(80, g.H - M.t - M.b);
   const z = U.clamp(Math.min(uw / b[2], uh / b[3]) / base, .6, 30), sc = base * z;
-  const cx = b[0] - ((M.l + g.W - M.r) / 2 - g.W / 2) / sc, cy = b[1] - ((M.t + g.H - M.b) / 2 - g.H / 2) / sc;
-  if (smooth) g.focus(cx, cy, z); else { g.camTo = null; g.cam.x = cx; g.cam.y = cy; g.cam.z = z; }
+  /* the camera centre is drawn at (W/2, g.cy); put the box centre in the middle of the free area */
+  const cx = b[0] - ((M.l + g.W - M.r) / 2 - g.W / 2) / sc, cy = b[1] - ((M.t + g.H - M.b) / 2 - g.cy) / sc;
+  if (smooth && !DEMO) g.focus(cx, cy, z); else { g.camTo = null; g.cam.x = cx; g.cam.y = cy; g.cam.z = z; }
+  S.frame = { b, v, t: performance.now(), top: g.safe.top, bot: g.safe.bottom, tf: topFree(false), cam: { x: cx, y: cy, z } };
+}
+/* the HUD settles (and the goal bubble changes height) a moment after a view jump: re-frame once it has moved */
+function reframe() {
+  const f = S.frame; if (!f || performance.now() - f.t > 2500 || S.follow) return;     /* real time: the HUD animates in real time */
+  const tg = g.camTo || g.cam; if (Math.abs(tg.x - f.cam.x) + Math.abs(tg.y - f.cam.y) > .01 || Math.abs(tg.z - f.cam.z) > .01) return;   /* the player has moved the camera */
+  if (Math.abs(g.safe.top - f.top) + Math.abs(g.safe.bottom - f.bot) + Math.abs(topFree(false) - f.tf) > 6) { const t = f.t; frameBox(f.b, f.v, true); S.frame.t = t; }
 }
 function view(name, smooth) { const v = VIEWS[name]; frameBox(phone() ? v.p : v.d, v, smooth); S.view = name; }
 function spikeX(sp) {
@@ -222,28 +280,28 @@ function nextInterval() {
 }
 function presynArrive() {
   const fx = PRE.x + U.rand(-3, 3);
-  const v = g.token({ x: fx, y: PRE.y + 5, draw: (c, t) => D.vesicle(c, t.x, t.y, .5, C.other, C.glu) });
+  const v = g.token({ x: fx, y: PRE.y + 5, draw: (c, t) => ves(c, t.x, t.y, Math.max(.5, 3 * g.px), C.glu) });
   v.to(fx, PRE.y + PRE.r - .6, .25).fade(.2).die();
   if (S.inQ.length >= 3) { S.stats.missed++; return; }
   S.inQ.push(g.t);
 }
 function thetaBurst(manual) {
   if (!S.ltpOn) return;
-  if (S.thN || g.t - S.thLast <= 1.4) { if (manual) g.floatText(PRE.x, PRE.y - 13, 'Burst in progress…', '#cbd5e1'); return; }
+  if (S.thN || g.t - S.thLast <= 1.4) { if (manual) g.floatText(PRE.x, PRE.y - 13, 'Burst in progress…', '#fff'); return; }
   S.thN = 4; S.thT = 0; S.stats.theta++;
   g.ring(PRE.x, PRE.y, C.other, 3, 14, .6);
   if (S.stats.theta === 1) g.floatText(PRE.x, PRE.y - 13, 'theta burst: 4 spikes in quick succession', C.other);
 }
 function consolidate() {
   S.nucTx = true; g.learn('n_gene');
-  g.floatText(NUC.x, NUC.y - 7, 'CREB → transcription of plasticity genes', '#f0a8ff');
+  g.floatText(NUC.x, NUC.y - 7, 'CREB → transcription of plasticity genes', P.mrna);
   frameBox([-36, -40, 110, 96], VIEWS.input, true);
   g.after(1.2, () => {
-    const tk = g.token({ x: NUC.x - 1, y: NUC.y + 1, draw: (c, t) => D.mrna(c, t.x, t.y, 1.4, '#f0a8ff', t.age * 5) });
+    const tk = g.token({ x: NUC.x - 1, y: NUC.y + 1, draw: (c, t) => mrnaTk(c, t) });
     tk.to(NUC.x - 3.2, NUC.y - 3.4, .6).to(0, -14, .7); along(tk, SPINE_PATH.slice().reverse().slice(1), 22);
     tk.then(() => {
-      S.consol = true; g.ring(SPR.x, SPR.y, '#f0a8ff', .5, 6, .9); g.ring(-72, spineTop() + 10, '#f0a8ff', 2, 16, .9); CG.sfx('good');
-      g.floatText(SPR.x, SPR.y - 3, 'new proteins captured by the tagged synapse', '#f0a8ff');
+      S.consol = true; g.ring(SPR.x, SPR.y, P.mrna, .5, 6, .9); g.ring(-72, spineTop() + 10, P.mrna, 2, 16, .9); CG.sfx('good');
+      g.floatText(SPR.x, SPR.y - 3, 'new proteins captured by the tagged synapse', P.mrna);
     }).die();
   });
 }
@@ -253,13 +311,13 @@ function updTheta(dt) {
   if (S.thT <= 0) { S.thT = .2; presynArrive(); if (--S.thN === 0) S.thLast = g.t; }
 }
 function takeInput(manual) {
-  if (!S.inQ.length) { if (manual) { g.floatText(st.spine.x, st.spine.y - 10, 'No glutamate yet — wait for the presynaptic spike', '#ff9a9a'); CG.sfx('bad'); } return; }
+  if (!S.inQ.length) { if (manual) { g.floatText(st.spine.x, st.spine.y - 10, 'No glutamate yet — wait for the presynaptic spike', P.bad); CG.sfx('bad'); } return; }
   S.inQ.shift();
   const amp = 1.75 * res('ampa') * (S.barrage > 0 ? .6 : 1) * (S.burst && S.burst.on ? 1.5 : 1);
   S.inj += amp; S.lastIn = g.t; addGrad(-.6); S.stats.epsp++; S.marks.push({ t: g.t, k: 'e' });
   const hy = spineTop();
   ions(4, C.na, { x: -72, y: hy - 1.5 }, { x: -72, y: hy + 6 }, .55, .45, 4);
-  const p = g.token({ x: SPR.x, y: SPR.y, draw: (c, t) => D.glow(c, t.x, t.y, 2.4, C.na, .8) });
+  const p = g.token({ x: SPR.x, y: SPR.y, draw: (c, t) => blob(c, t.x, t.y, Math.max(.7, 4.5 * g.px), C.na) });
   along(p, SPINE_PATH.slice(1), 55).fade(.2).die();
   if (S.stats.epsp === 1) g.floatText(st.spine.x, st.spine.y - 12, '+' + amp.toFixed(0) + ' mV EPSP', C.na);
   g.learn('n_receptors');
@@ -273,7 +331,7 @@ function fire(manual) {
   if (!canFire()) {
     if (manual) {
       const why = res('grad') < 25 ? 'Depolarisation block: the Na⁺/K⁺ gradient has run down' : S.ap || g.t - S.lastAP <= .5 ? 'Refractory: Nav channels are still inactivated' : 'Below threshold (' + Math.round(thr()) + ' mV) — sum more inputs';
-      g.floatText(st.ais.x, st.ais.y - 6, why, '#ff9a9a'); CG.sfx('bad');
+      g.floatText(st.ais.x, st.ais.y - 6, why, P.bad); CG.sfx('bad');
     }
     return;
   }
@@ -285,7 +343,7 @@ function fire(manual) {
   if (g.t - S.lastIn < 4) nmdaCoincidence();
   if (S.ltpOn && res('ampa') >= 8 && !S.nucTx) {
     S.nucSig = Math.min(100, S.nucSig + 5);
-    const t = g.token({ x: SPR.x, y: SPR.y, draw: (c, t) => D.glow(c, t.x, t.y, 1.6, C.ca, .9) });
+    const t = g.token({ x: SPR.x, y: SPR.y, draw: (c, t) => blob(c, t.x, t.y, Math.max(.6, 4 * g.px), C.ca) });
     along(t, SPINE_PATH.slice(1).concat([[NUC.x, NUC.y - 4]]), 60).fade(.2).die();
     if (S.nucSig >= 100) consolidate();
   }
@@ -323,7 +381,7 @@ function updPlasticity(dt) {
   S.insT -= dt;
   if (S.ltpOn && S.camk >= 8 && S.reserve >= 1 && S.insT <= 0 && res('ampa') < g.res.cap('ampa')) {
     S.insT = 20; S.reserve--; S.camk -= 5;
-    const t = g.token({ x: -69, y: spineTop() + 2 * spineR() - 6, draw: (c, t) => glyphRcp(c, t.x, t.y, -Math.PI / 2, 1.5, '#ffd166', false) });
+    const t = g.token({ x: -69, y: spineTop() + 2 * spineR() - 6, draw: (c, t) => glyphRcp(c, t.x, t.y, -Math.PI / 2, 1.5, '#ffb020', false) });
     t.to(-72 + U.rand(-4, 4), spineTop() + 1, .8).then(() => {
       g.res.add('ampa', 1); S.stats.ltp++; g.ring(-72, spineTop() + 2, '#ffd166', .5, 9, .7); CG.sfx('good');
       g.floatText(-72, spineTop() - 4, 'AMPA receptors inserted: synapse stronger', '#ffd166');
@@ -342,23 +400,23 @@ function apArrives() {
   if (lv('CACNA1A') >= 2) g.after(.05, () => release(false));
 }
 function release(manual) {
-  if (!S.apWait.length) { if (manual) { g.floatText(st.bouton.x, st.bouton.y - 5, 'No spike here yet — the terminal is at rest', '#ff9a9a'); CG.sfx('bad'); } return; }
+  if (!S.apWait.length) { if (manual) { g.floatText(st.bouton.x, st.bouton.y - 5, 'No spike here yet — the terminal is at rest', P.bad); CG.sfx('bad'); } return; }
   S.apWait.shift();
   ions(4, C.ca, { x: BTN.x + BTN.r + 1.5, y: BTN.y }, { x: BTN.x + BTN.r - 2.5, y: BTN.y }, .3, .35, 3);
   S.caT++;
   if (res('rrp') < 1) {
-    S.stats.fail++; g.floatText(st.bouton.x, st.bouton.y - 6, 'Release failure: no primed vesicle (synaptic depression)', '#ff9a9a');
+    S.stats.fail++; g.floatText(st.bouton.x, st.bouton.y - 6, 'Release failure: no primed vesicle (synaptic depression)', P.bad);
     if (!S.depSeen) { S.depSeen = true; g.toast('The readily releasable pool is empty — <b>synaptic depression</b>. Recycle and refill vesicles faster.', 'bad'); }
     return;
   }
   g.res.add('rrp', -1); S.spent++;
   const slot = Math.round(res('rrp'));
   const vy = BTN.y + (slot - 2.5) * 1.25, vx = BTN.x + BTN.r - .55;
-  const v = g.token({ x: vx, y: vy, draw: (c, t) => D.vesicle(c, t.x, t.y, .5 * Math.max(.2, t.a), '#f2d58a', C.glu) });
+  const v = g.token({ x: vx, y: vy, draw: (c, t) => ves(c, t.x, t.y, .5 * Math.max(.2, t.a), C.glu) });
   v.wait(.12).to(vx + .45, vy, .12).fade(.25).die();
   g.after(.22, () => {
     for (let i = 0; i < 6; i++) { const t = g.token({ x: BTN.x + BTN.r + .1, y: vy + U.rand(-.4, .4), draw: dotDraw(C.glu, .28) }); t.to(BTN.x + BTN.r + .45, BTN.y + U.rand(-4, 4), .3).wait(.6).fade(.4).die(); }
-    if (S.cleft >= 6) { g.floatText(POST.x, POST.y - 12, 'Spill-over: receptors desensitised — signal lost', '#ff9a9a'); S.stats.lost++; }
+    if (S.cleft >= 6) { g.floatText(POST.x, POST.y - 12, 'Spill-over: receptors desensitised — signal lost', P.bad); S.stats.lost++; }
     else { S.stats.rel++; S.postFlash = g.t; g.ring(POST.x, POST.y, C.na, 1, 11, .6); if (S.burst && S.burst.on) S.burst.n++; }
     S.cleft = Math.min(8, S.cleft + 1);
   });
@@ -369,7 +427,7 @@ function updTerminal(dt) {
   const prod = (.3 * S.tMito * (S.isch ? .1 : 1) + .08) * dt;
   g.res.add('atpT', prod - .04 * dt);
   /* AP waiting at the terminal: a real terminal stays depolarised for only ~1 ms; here it waits (forever in the tutorial) */
-  if (!S.tut) while (S.apWait.length && g.t - S.apWait[0] > 5) { S.apWait.shift(); S.stats.fail++; g.floatText(st.bouton.x, st.bouton.y - 6, 'Spike arrived, no release (failure)', '#ff9a9a'); }
+  if (!S.tut) while (S.apWait.length && g.t - S.apWait[0] > 5) { S.apWait.shift(); S.stats.fail++; g.floatText(st.bouton.x, st.bouton.y - 6, 'Spike arrived, no release (failure)', P.bad); }
   /* Ca²⁺ extrusion by PMCA (1 ATP per Ca²⁺) and NCX */
   S.caTT += dt;
   if (S.caT > 0 && S.caTT > .8 && res('atpT') >= .5) { S.caTT = 0; S.caT--; g.res.add('atpT', -.5); ions(1, C.ca, { x: BTN.x, y: BTN.y + BTN.r - 2 }, { x: BTN.x, y: BTN.y + BTN.r + 3 }, .5, .35, 1.5); }
@@ -386,11 +444,11 @@ function updExpression(dt) {
     S.tx.t += dt;
     if (S.tx.t >= S.tx.dur) {
       const it = S.tx.it; S.tx = null;
-      const tk = g.token({ x: NUC.x - 1, y: NUC.y + 1, draw: (c, t) => D.mrna(c, t.x, t.y, 1.4, '#f0a8ff', t.age * 5) });
+      const tk = g.token({ x: NUC.x - 1, y: NUC.y + 1, draw: (c, t) => mrnaTk(c, t) });
       tk.to(NUC.x - 3.2, NUC.y - 3.4, .5);
       if (it.kind === 'local') {     // CaMKIIα mRNA travels into the dendrite in an RNA granule and is translated in the spine
         tk.to(0, -14, .6); along(tk, SPINE_PATH.slice().reverse().slice(1), 30);
-        tk.then(() => { S.tl.push({ it, t: 0, dur: 1.8, x: SPR.x, y: SPR.y }); g.floatText(SPR.x, SPR.y - 2, 'local translation in the spine', '#f0a8ff'); }).die();
+        tk.then(() => { S.tl.push({ it, t: 0, dur: 1.8, x: SPR.x, y: SPR.y }); g.floatText(SPR.x, SPR.y - 2, 'local translation in the spine', P.mrna); }).die();
       } else {
         const at = MEMBRANE[it.kind] ? st.er : st.ribo;
         tk.to(at.x, at.y, .6).then(() => S.tl.push({ it, t: 0, dur: 2.2, x: at.x, y: at.y })).die();
@@ -403,14 +461,14 @@ function updExpression(dt) {
 }
 function grant(it, x, y) {
   g.shop.grant(it.id); S.stats.genes++;
-  g.burst(x, y, it.col || '#7ee787', 12); g.ring(x, y, it.col || '#7ee787', .5, 4, .6); g.floatText(x, y - 2, it.gene + ' in place', it.col || '#7ee787'); CG.sfx('good');
+  g.burst(x, y, it.col || P.good, 12); g.ring(x, y, it.col || P.good, .5, 4, .6); g.floatText(x, y - 2, it.gene + ' in place', it.col || P.good); CG.sfx('good');
 }
 function afterTranslation(it, from) {
-  const col = it.col || '#7ee787';
-  const ves = (c, t) => D.vesicle(c, t.x, t.y, .7, '#f2d58a', col);
-  const prot = (c, t) => D.protein(c, t.x, t.y, .55, col, t.seed);
+  const col = it.col || P.good;
+  const vesD = (c, t) => { const m = mag(.7, 7); ves(c, t.x, t.y, .7 * m, col); };
+  const prot = (c, t) => { const m = mag(.55, 6); D.protein(c, t.x, t.y, .55 * m, col, t.seed); };
   const gol = st.golgi;
-  const tk = g.token({ x: from.x, y: from.y, seed: U.rand(9), draw: MEMBRANE[it.kind] ? ves : prot });
+  const tk = g.token({ x: from.x, y: from.y, seed: U.rand(9), draw: MEMBRANE[it.kind] ? vesD : prot });
   switch (it.kind) {
     case 'soma': { const d = st[it.dest]; tk.to(gol.x, gol.y, .7).wait(.4).to(d.x, d.y, .9).then(() => grant(it, d.x, d.y)).die(); break; }
     case 'ais': tk.to(gol.x, gol.y, .7).wait(.4); along(tk, HILL.concat([[32, AY]]), 30).then(() => grant(it, 32, AY)).die(); break;
@@ -423,7 +481,7 @@ function afterTranslation(it, from) {
   }
 }
 function shipMito(_, it) {
-  const m = st.mito, tk = g.token({ x: m.x, y: m.y, draw: (c, t) => mitoC(c, t.x, t.y, 1.8, .5, .4) });
+  const m = st.mito, tk = g.token({ x: m.x, y: m.y, draw: (c, t) => mitoC(c, t.x, t.y, 1.8, .5, .4, true) });
   along(tk, HILL.slice(0, 3), 8).then(() => ship(it, 'mito')).die();
   g.learn('n_transport');
 }
@@ -457,7 +515,7 @@ function updShip(dt) {
   S.dynT -= dt;
   if (S.dynT <= 0) {
     S.dynT = U.rand(9, 14);
-    const t = g.token({ x: BX.x - 2, y: AY, ph: 0, draw: (c, t) => { t.ph += .016; if (t.a > .05) kinesin(c, t.x, t.y + .1, t.ph, (cc, x, y) => D.circle(cc, x, y, .45, '#b9a7ff', '#5b4a9a', g.px)); } });
+    const t = g.token({ x: BX.x - 2, y: AY, ph: 0, draw: (c, t) => { t.ph += .016; if (t.a > .05) kinesin(c, t.x, t.y + .1, t.ph, (cc, x, y) => D.circle(cc, x, y, .45, C.other, INK, thin(1.5, .45, .25))); } });
     t.to(BRK.x2 + .5, AY, 5, { linear: true }).then(tt => { tt.a = 0; }).to(BRK.x1 - .5, AY, 16, { linear: true }).then(tt => { tt.a = 1; }).to(16, AY, 14, { linear: true });
     along(t, HILL.slice(0, 3).reverse(), 6).fade(.4).die();
   }
@@ -479,7 +537,7 @@ function startIschemia() {
   S.ischDone = true; S.isch = true; S.ischT = 0;
   g.banner({ title: 'Transient ischemia', text: 'Blood flow through the capillary drops: little oxygen, less glucose. Mitochondria stall; glycolysis alone yields only 2 ATP per glucose. Pumps fall behind.', kind: 'stress', dur: 9 });
   g.learn('n_ischemia'); g.learn('n_energy');
-  g.obj.addSide({ id: 'isch', text: 'Ride out the ischemia (keep ATP for the pump)', hint: 'Each glucose now gives 2 ATP (→ lactate). Keep the Na⁺/K⁺ pump going; below 25 % gradient the neuron is stuck depolarised.', progress: () => [Math.min(40, S.ischT), 40], check: () => !S.isch });
+  g.obj.addSide({ id: 'isch', text: 'Ride out ischemia: keep ATP for the pump', hint: 'Each glucose now gives 2 ATP (→ lactate). Keep the Na⁺/K⁺ pump going; below 25 % gradient the neuron is stuck depolarised.', progress: () => [Math.min(40, S.ischT), 40], check: () => !S.isch });
   g.after(9, () => {
     S.exc = true; S.excCleared = 0;
     g.banner({ title: 'Excitotoxicity threat', text: 'Energy-starved astrocytes cannot clear glutamate (their transporters slow or even reverse). Glutamate pools around the spine, NMDA receptors stay open and Ca²⁺ floods in.', kind: 'stress', dur: 8 });
@@ -592,35 +650,40 @@ CG.registerLevel({
     buildScenery();
 
     /* ================= soma ================= */
-    mk({ id: 'glut3', name: 'GLUT3 glucose transporter', short: 'GLUT3', x: -11.6, y: 2, r: 1.6,
-      draw(c, s) { const n = Math.min(3, lv('SLC2A3')); for (let i = 0; i < n; i++) D.transporter(c, s.x - .15 * i, s.y + (i - (n - 1) / 2) * 1.7, Math.PI + .21, 1.3, '#58d68d', s.jobs.length > i); },
+    mk({ id: 'glut3', name: 'GLUT3 glucose transporter', short: 'GLUT3', upgrade: 'SLC2A3', x: -11.6, y: 2, r: 1.6, labelDy: 10,
+      draw(c, s) { const n = Math.min(3, lv('SLC2A3')); for (let i = 0; i < n; i++) D.transporter(c, s.x - .15 * i, s.y + (i - (n - 1) / 2) * 1.7, Math.PI + .21, 1.3, P.glucose, s.jobs.length > i); },
       info: { title: 'GLUT3 (SLC2A3) — neuronal glucose transporter', sub: 'Soma & dendrite membrane · facilitated diffusion', body: 'Lets glucose slide down its concentration gradient into the neuron, no ATP needed. Glucose crosses the capillary wall first through GLUT1 in endothelial cells, then the narrow extracellular space, then GLUT3.',
         facts: ['GLUT3 has a high affinity (K<sub>m</sub> ≈ 1–3 mM) — well suited to the ~1–2 mM glucose in brain extracellular fluid, lower than in blood (~5 mM).', 'Neurons store almost no glycogen; the small brain glycogen reserve sits in astrocytes.', 'The adult brain consumes ~120 g of glucose per day.'],
         game: 'Uptake waits for your click until you express more SLC2A3.', live: () => [['Glucose in soma', Math.floor(res('glc')) + ' / ' + g.res.cap('glc')], ['Blood supply', S.isch ? 'reduced (ischemia)' : 'normal']] } });
     proc(st.glut3, { cap: () => lv('SLC2A3'), time: () => lv('SLC2A3') >= 3 ? .8 : 1.1, rate: () => S.isch ? .4 : 1, auto: () => lv('SLC2A3') >= 2,
       can: () => res('glc') + st.glut3.jobs.length >= g.res.cap('glc') ? 'Soma is full of glucose — burn some' : true,
       start() {}, finish() {
-        const s = st.glut3, t = g.token({ x: s.x - 4, y: s.y + U.rand(-1, 1), draw: (c, t) => D.glucose(c, t.x, t.y, .45, t.age * 2) });
+        const s = st.glut3, t = g.token({ x: s.x - 4, y: s.y + U.rand(-1, 1), draw: (c, t) => D.glucose(c, t.x, t.y, Math.max(.45, 3.5 * g.px), t.age * 2) });
         t.to(s.x + 2.5, s.y, .45).then(() => { g.res.add('glc', 1); S.stats.imp++; }).fade(.2).die();
       } });
 
-    mk({ id: 'mito', name: 'Mitochondria (oxidative phosphorylation)', short: 'Mitochondria', x: 8.2, y: 5.6, r: 1.8,
-      draw(c, s) { const on = s.jobs.length > 0; if (on) D.glow(c, s.x, s.y, 2.6, S.isch ? '#7a6a8a' : '#ff9d5c', .5); mitoC(c, s.x, s.y, 2.2, .55, -.5, on && !S.isch); if (lv('PGC') >= 2) mitoC(c, s.x - 1.2, s.y + 1.5, 1.6, .5, .3, on && !S.isch); if (lv('PGC') >= 3) mitoC(c, s.x + .4, s.y - 1.7, 1.4, .5, 1.2, on && !S.isch); },
+    mk({ id: 'mito', name: 'Mitochondria (oxidative phosphorylation)', short: 'Mitochondria', upgrade: 'PGC', x: 8.2, y: 5.6, r: 1.8, labelDy: 8,
+      draw(c, s) {
+        const on = s.jobs.length > 0, h = S.isch ? 'off' : on, k = on ? 1 + .07 * Math.sin(g.t * 14) : 1;      /* a little squash while it works */
+        c.save(); c.translate(s.x, s.y); c.scale(k, 2 - k); c.translate(-s.x, -s.y);
+        mitoC(c, s.x, s.y, 2.2, .55, -.5, h); if (lv('PGC') >= 2) mitoC(c, s.x - 1.2, s.y + 1.5, 1.6, .5, .3, h); if (lv('PGC') >= 3) mitoC(c, s.x + .4, s.y - 1.7, 1.4, .5, 1.2, h);
+        c.restore();
+      },
       badge: () => S.isch ? 'no O₂' : '',
       info: () => ({ title: 'Mitochondria — oxidative phosphorylation', sub: 'Soma · ~0.5 µm wide, 1–2 µm long (drawn to scale)', body: 'Glycolysis in the cytosol splits glucose into two pyruvate (+2 ATP). Pyruvate enters the mitochondrion, is burned in the TCA cycle, and the respiratory chain passes its electrons to <b>oxygen</b>, pumping protons; ATP synthase turns the proton flow into ATP. Neurons rely heavily on this — and so are among the first cells to fail when oxygen runs out.',
         facts: ['About <b>30 ATP per glucose</b> with oxygen (theoretical ~30–32), versus <b>2</b> without (glycolysis → lactate).', 'The brain is ~2 % of body mass but uses ~20 % of the body\'s resting oxygen and energy.', 'PGC-1α (gene <i>PPARGC1A</i>) drives the making of new mitochondria via NRF1 and TFAM.'],
         game: 'One click = one glucose fully burned (glycolysis + respiration) → +30 ATP tokens. During ischemia only 2.', live: () => [['Yield now', S.isch ? '2 ATP / glucose (no O₂)' : '30 ATP / glucose'], ['Glucose burned', S.stats.ox]] }) });
     proc(st.mito, { cap: () => lv('PGC') >= 3 ? 2 : 1, time: () => 2.6, auto: () => lv('PGC') >= 2, autoCan: () => res('atp') < g.res.cap('atp') - 30,
       can: () => res('glc') < 1 ? 'No glucose — import some at GLUT3' : true,
-      start() { g.res.add('glc', -1); const a = st.glut3, m = st.mito, t = g.token({ x: a.x + 2, y: a.y, draw: (c, t) => D.glucose(c, t.x, t.y, .45, t.age * 2) }); t.to(m.x, m.y, .6).fade(.2).die(); },
+      start() { g.res.add('glc', -1); const a = st.glut3, m = st.mito, t = g.token({ x: a.x + 2, y: a.y, draw: (c, t) => D.glucose(c, t.x, t.y, Math.max(.45, 3.5 * g.px), t.age * 2) }); t.to(m.x, m.y, .6).fade(.2).die(); },
       finish() {
         const m = st.mito, n = S.isch ? 2 : 30; g.res.add('atp', n, { x: m.x, y: m.y - 2 }); S.stats.ox++; S.stats.atp += n; g.learn('n_energy');
-        for (let i = 0; i < (S.isch ? 1 : 4); i++) { const t = g.token({ x: m.x, y: m.y, draw: (c, t) => D.atp(c, t.x, t.y, .45) }); t.to(m.x + U.rand(-5, 2), m.y + U.rand(-6, 1), .8).fade(.3).die(); }
-        if (S.isch) { const t = g.token({ x: m.x, y: m.y, draw: (c, t) => D.poly(c, t.x, t.y, .4, 3, t.age, '#ffb347', '#8a5300') }); t.to(m.x + 6, m.y + 5, 1.2).fade(.3).die(); g.floatText(m.x, m.y + 2.5, 'lactate', '#ffb347'); }
+        for (let i = 0; i < (S.isch ? 1 : 4); i++) { const t = g.token({ x: m.x, y: m.y, draw: (c, t) => D.atp(c, t.x, t.y, Math.max(.45, 4 * g.px)) }); t.to(m.x + U.rand(-5, 2), m.y + U.rand(-6, 1), .8).fade(.3).die(); }
+        if (S.isch) { const t = g.token({ x: m.x, y: m.y, draw: (c, t) => D.poly(c, t.x, t.y, .4, 3, t.age, '#ffb347', INK, thin(1.5, .4)) }); t.to(m.x + 6, m.y + 5, 1.2).fade(.3).die(); g.floatText(m.x, m.y + 2.5, 'lactate', '#ffb347'); }
       } });
 
-    mk({ id: 'nak', name: 'Na⁺/K⁺-ATPase', short: 'Na⁺/K⁺ pump', x: 11.6, y: 2, r: 1.6,
-      draw(c, s) { const n = Math.min(3, lv('ATP1A3')); for (let i = 0; i < n; i++) D.pump(c, s.x + .1 * i, s.y + (i - (n - 1) / 2) * 1.7, Math.PI - .21, 1.2, s.jobs.length > i ? '#ffd08a' : '#ffb36b'); },
+    mk({ id: 'nak', name: 'Na⁺/K⁺-ATPase', short: 'Na⁺/K⁺ pump', upgrade: 'ATP1A3', x: 11.6, y: 2, r: 1.6, labelDy: 6,
+      draw(c, s) { const n = Math.min(3, lv('ATP1A3')); for (let i = 0; i < n; i++) D.pump(c, s.x + .1 * i, s.y + (i - (n - 1) / 2) * 1.7, Math.PI - .21, 1.2, s.jobs.length > i ? '#ffd54a' : '#ff9f43'); },
       info: { title: 'Na⁺/K⁺-ATPase (α3 = ATP1A3)', sub: 'Plasma membrane everywhere · P-type pump', body: 'For each ATP it hydrolyses, the pump throws <b>3 Na⁺ out</b> and brings <b>2 K⁺ in</b>. It recharges the gradients that every EPSP and every action potential run down. α3 is the neuron-specific catalytic subunit; it is recruited mainly when internal Na⁺ climbs during heavy activity.',
         facts: ['Restoring ion gradients after signalling is estimated to take roughly half or more of the ATP used by grey matter — making this pump the brain\'s biggest energy consumer.', 'An action potential in a cortical neuron is estimated to cost on the order of 10⁸ ATP.', 'Mutations in <i>ATP1A3</i> cause rapid-onset dystonia-parkinsonism and alternating hemiplegia of childhood.', 'The 3:2 charge imbalance makes the pump slightly electrogenic (a few mV).'],
         game: 'One click = 4 ATP → +8 % gradient. Real per-spike changes in ion concentration are tiny in the soma; the game exaggerates them so the bill is visible. Real pumps run continuously on their own; clicking them is a game device.',
@@ -643,30 +706,30 @@ CG.registerLevel({
     mk({ id: 'golgi', name: 'Golgi apparatus', short: 'Golgi', x: 0, y: -10.5, r: 1.8, draw() {},
       info: { title: 'Golgi apparatus', sub: 'Base of the apical dendrite', body: 'Membrane proteins from the ER are modified (glycosylated) and sorted here into carriers bound for different destinations: the somatic membrane, dendrites and spines, the axon initial segment or — via the axon — the presynaptic terminals.',
         facts: ['In pyramidal neurons the Golgi is polarised toward the apical dendrite, and small "Golgi outposts" exist inside dendrites.', 'Sorting to axon vs dendrites depends on motor proteins and on a filter at the axon initial segment.'] } });
-    mk({ id: 'ribo', name: 'Free polysomes', short: 'ribosomes', noLabel: true, x: -5, y: 7, r: 1.4, draw(c, s) { for (let i = 0; i < 5; i++) D.circle(c, s.x - 1 + i * .5, s.y + Math.sin(i * 1.7) * .3, .18, '#d9c7a3'); },
+    mk({ id: 'ribo', name: 'Free polysomes', short: 'ribosomes', noLabel: true, x: -5, y: 7, r: 1.4, draw(c, s) { for (let i = 0; i < 5; i++) D.circle(c, s.x - 1 + i * .5, s.y + Math.sin(i * 1.7) * .3, .18, P.ribo2, INK, thin(1.2, .18, .3)); },
       info: { title: 'Free ribosomes (polysomes)', sub: 'Cytosol', body: 'Cytosolic proteins — kinases, motor proteins, transcription co-activators, clathrin, dynamin — are made on ribosomes floating free in the cytosol and are never inserted into a membrane.', facts: ['A ribosome adds ~5 amino acids per second in mammalian cells.'] } });
     mk({ id: 'gaba', name: 'Inhibitory synapse (GABA-A)', short: 'GABA synapse', x: -5.6, y: 10.6, r: 1.6,
-      draw(c, s) { const on = g.t - (S.marks.length ? S.marks.filter(m => m.k === 'i').slice(-1)[0] || { t: -9 } : { t: -9 }).t < .4; D.circle(c, s.x, s.y + .5, 1.05, '#203a5c', C.gaba, 2 * g.px); if (on) D.glow(c, s.x, s.y, 2.2, C.gaba, .6); for (let i = 0; i < 4; i++) D.circle(c, s.x - .45 + i * .3, s.y + .5 + (i % 2) * .3, .13, '#cfe3ff'); },
+      draw(c, s) { const on = g.t - (S.marks.length ? S.marks.filter(m => m.k === 'i').slice(-1)[0] || { t: -9 } : { t: -9 }).t < .4; const rr = on ? 1.18 : 1.05; D.circle(c, s.x, s.y + .5, rr, '#a9c4ff', INK, thin(2.5, 1, .2)); for (let i = 0; i < 4; i++) D.circle(c, s.x - .45 + i * .3, s.y + .5 + (i % 2) * .3, .13, '#fff', INK, thin(1, .13, .3)); },
       info: { title: 'Inhibitory synapse — GABA-A receptors', sub: 'From a parvalbumin basket cell onto the soma', body: 'Basket-cell interneurons wrap pyramidal cell bodies in GABA-releasing boutons. GABA opens <b>GABA-A receptors</b>, pentameric Cl⁻ channels. Because the K⁺–Cl⁻ cotransporter KCC2 keeps internal Cl⁻ low (~5–7 mM), Cl⁻ flows in, holding the membrane near E<sub>Cl</sub> ≈ −75 mV and shunting excitatory currents.',
         facts: ['About 20–30 % of cortical neurons are inhibitory interneurons.', 'Chandelier cells target the axon initial segment itself; somatostatin cells target distal dendrites.', 'Benzodiazepines, barbiturates and many anaesthetics act on GABA-A receptors.', 'In immature neurons Cl⁻ is high (NKCC1 dominates) and GABA can even be depolarising.'],
         game: 'Background IPSPs arrive every few seconds; a burst of them is an event.' } });
 
     /* ================= input synapse (magnified inset) ================= */
-    mk({ id: 'spine', name: 'Dendritic spine: AMPA & NMDA receptors', short: 'Input spine', x: -72, y: -60, r: 8, labelDy: 14, noLabel: true,
+    mk({ id: 'spine', name: 'Dendritic spine: AMPA & NMDA receptors', short: 'Input spine', upgrade: 'GRIA2', x: -72, y: -60, r: 8, labelDy: 6,
       draw() {}, ready: () => lv('GRIA2') < 2 && S.inQ.length > 0, onClick: () => takeInput(true),
       badge: () => S.inQ.length ? S.inQ.length + ' glu' : '',
       info: () => ({ title: 'Dendritic spine — the input synapse', sub: 'Magnified ×25 · head ~0.5–1 µm · cleft ~20 nm', body: 'An axon from another pyramidal neuron ends on this spine. Glutamate released into the 20 nm cleft binds <b>AMPA receptors</b> (GluA1/GluA2 tetramers): they open within a millisecond and Na⁺ rushes in, giving an excitatory postsynaptic potential (EPSP). <b>NMDA receptors</b> (GluN1 + GluN2A/B) bind glutamate too, but their pore is plugged by Mg²⁺ — unless the membrane is already depolarised, e.g. by the neuron\'s own action potential spreading back into the dendrite. Then Ca²⁺ enters: the coincidence detector of learning.',
         facts: ['A single synapse makes an EPSP of only ~0.2–1 mV at the soma; reaching threshold (~15 mV above rest) needs many inputs arriving together (spatial and temporal summation).', 'Pyramidal neurons carry ~1–3 spines per µm of dendrite — thousands to tens of thousands in total.', 'NMDA receptors also need a co-agonist (glycine or D-serine) to open.', 'The postsynaptic density (PSD) is a ~30–50 nm thick protein mat anchoring receptors; PSD-95 is its main scaffold.'],
         game: 'One click = a volley of glutamate from ~10 synchronised inputs onto this branch (≈ ' + (1.75 * res('ampa')).toFixed(0) + ' mV at the soma). In reality receptors open by themselves within ~1 ms; you click until GRIA2 is expressed. 1 AMPA glyph ≈ 5 receptors.',
         live: () => [['Glutamate waiting', S.inQ.length], ['EPSP size', (1.75 * res('ampa') * (S.barrage > 0 ? .6 : 1)).toFixed(1) + ' mV'], ['AMPA receptors', '≈ ' + res('ampa') * 5], ['Spare receptors (endosome)', '≈ ' + S.reserve * 5]] }) });
-    mk({ id: 'camk', name: 'CaMKII holoenzyme', short: 'CaMKII', x: -76, y: -55, r: 2.4, draw() {}, noLabel: true,
+    mk({ id: 'camk', name: 'CaMKII holoenzyme', short: 'CaMKII', upgrade: 'CAMK2A', x: -76, y: -55, r: 2.4, labelDy: 4, draw() {},
       info: () => ({ title: 'CaMKII — the memory kinase', sub: 'Spine head · 12-subunit holoenzyme', body: 'Ca²⁺ entering through NMDA receptors binds calmodulin, which switches on CaMKII. Neighbouring subunits of the ring phosphorylate each other on <b>Thr286</b>; once phosphorylated, a subunit stays active even after Ca²⁺ is gone — a molecular memory of the event. Active CaMKII binds GluN2B and phosphorylates AMPA-receptor auxiliary proteins (TARPs such as stargazin) and GluA1 (Ser831), trapping more AMPA receptors in the synapse.',
         facts: ['CaMKIIα is one of the most abundant proteins in the forebrain — around 1–2 % of total protein in the hippocampus.', 'Its mRNA is shipped into dendrites and translated locally, close to the synapses that need it.', 'Mice with CaMKIIα T286A (cannot autophosphorylate) have impaired LTP and spatial learning.'],
         game: 'Glowing subunits = active (phosphorylated). Activation needs Ca²⁺ above a threshold — i.e. pre- and postsynaptic activity coinciding repeatedly and quickly.',
         live: () => [['Active subunits', Math.floor(S.camk) + ' / 12'], ['Spine Ca²⁺', Math.round(S.spCa) + ' %'], ['Coincidences so far', S.stats.coinc]] }) });
     mk({ id: 'astroIn', name: 'Astrocyte process (EAAT2)', short: 'astrocyte', x: -92, y: -71, r: 4, noLabel: true,
       draw() {}, ready: () => S.exGlu > 0 && !st.astroIn.busy, badge: () => S.exGlu ? S.exGlu + ' glu' : '',
-      onClick() { const s = st.astroIn; if (S.exGlu <= 0) { g.floatText(s.x, s.y - 5, 'Glutamate already cleared', '#cbd5e1'); return; } if (s.busy) return; s.busy = true; g.after(.45, () => { s.busy = false; clearExGlu(); }); },
+      onClick() { const s = st.astroIn; if (S.exGlu <= 0) { g.floatText(s.x, s.y - 5, 'Glutamate already cleared', '#fff'); return; } if (s.busy) return; s.busy = true; g.after(.45, () => { s.busy = false; clearExGlu(); }); },
       info: { title: 'Perisynaptic astrocyte process', sub: 'Wraps the synapse · EAAT2 (GLT-1) and EAAT1 (GLAST)', body: 'Fine astrocyte processes hug most cortical synapses ("tripartite synapse"). Their glutamate transporters pull glutamate out of the cleft within milliseconds, keeping signals sharp and preventing glutamate from spilling over and over-activating NMDA receptors.',
         facts: ['Each glutamate is co-transported with 3 Na⁺ and 1 H⁺, while 1 K⁺ goes out — the astrocyte\'s Na⁺ gradient powers uptake.', 'EAAT2 (SLC1A2) accounts for most glutamate uptake in the forebrain.'], game: 'Works automatically — only during the excitotoxicity event can you help it by clicking.' } });
     mk({ id: 'pre', name: 'Presynaptic bouton (another neuron)', short: 'pre', x: PRE.x, y: PRE.y + 2, r: 5.5, noLabel: true, draw() {},
@@ -674,8 +737,10 @@ CG.registerLevel({
       info: { title: 'Presynaptic bouton of another neuron', sub: 'Input · drawn in lavender to show it is not your cell', body: 'One of the thousands of axons that contact your dendrites. When its own action potential arrives, it releases a vesicle of glutamate into the cleft above your spine.', facts: ['Each of your inputs is unreliable: individual cortical synapses release a vesicle on only ~10–50 % of spikes.'], game: 'Input timing is generated by the game (faster during the train). During the LTP objective you trigger theta bursts (4 inputs at ~100 Hz) here, as an experimenter would with a stimulating electrode; in real theta-burst stimulation such bursts repeat ~5 times per second, here you pace them by clicking.' } });
 
     /* ================= axon ================= */
-    mk({ id: 'ais', name: 'Axon initial segment (Nav1.6)', short: 'AIS', x: 32, y: AY, r: 5, labelDy: 6,
-      draw(c, s) { if (S.v >= thr() && !S.ap) D.glow(c, (AIS.x1 + AIS.x2) / 2, AY, 9, C.na, .3); },
+    mk({ id: 'ais', name: 'Axon initial segment (Nav1.6)', short: 'Nav1.6 AIS', upgrade: 'SCN8A', x: 32, y: AY, r: 5, labelDy: 6,
+      draw(c, s) {     /* above threshold: the trigger zone lights up (flat yellow band + dashed rim) */
+        if (S.v >= thr() && !S.ap) { const h = minW(2.6, 14), p = .5 + .5 * Math.sin(g.t * 10); c.fillStyle = `rgba(255,213,74,${.35 + .25 * p})`; c.beginPath(); c.roundRect(AIS.x1 - .5, AY - h / 2, AIS.x2 - AIS.x1 + 1, h, h / 2); c.fill(); c.setLineDash([5 * g.px, 4 * g.px]); c.strokeStyle = INK; c.lineWidth = ow(1.5); c.stroke(); c.setLineDash([]); }
+      },
       ready: () => lv('SCN8A') < 2 && canFire(), onClick: () => fire(true),
       badge: () => S.ap ? 'AP!' : '',
       info: () => ({ title: 'Axon initial segment — the trigger zone', sub: '~20–60 µm long (drawn 32 µm) · just past the axon hillock', body: 'All the dendritic inputs funnel through the soma to this short stretch of axon, which is packed with <b>Nav1.6 sodium channels</b> held in place by <b>ankyrin-G</b> and βIV-spectrin on a periodic actin–spectrin scaffold. When V<sub>m</sub> here reaches ≈ −55 mV, Nav channels open, Na⁺ floods in and drives V<sub>m</sub> to ≈ +30 mV. Within ~1 ms they <b>inactivate</b>, and voltage-gated K⁺ channels (Kv1 at the AIS, with BK and other Kv channels) repolarise the membrane; Kv7 (M-current) channels there mainly set excitability and threshold. Until Nav channels recover, the axon is refractory.',
@@ -692,7 +757,7 @@ CG.registerLevel({
       info: { title: 'Oligodendrocyte', sub: 'A separate glial cell · CNS myelin', body: 'The myelin around your axon is not made by the neuron. Each oligodendrocyte extends processes that wrap up to dozens of internodes on different axons in many tight layers of membrane, rich in lipids and in proteins such as myelin basic protein (MBP) and proteolipid protein (PLP1).',
         facts: ['One oligodendrocyte can myelinate up to ~50 internodes.', 'Myelin is ~70–80 % lipid; its high resistance and low capacitance let the spike leap between nodes.', 'In the peripheral nervous system Schwann cells do this job, one internode each.', 'Loss of CNS myelin (e.g. in multiple sclerosis) slows or blocks conduction.'],
         game: 'Myelin genes are the oligodendrocyte\'s, not yours — so they are not in your Genome.' } });
-    mk({ id: 'mt', name: 'Microtubule highway: kinesin & dynein', short: 'axonal transport', x: 150, y: AY, r: 2.6, noLabel: true, draw() {},
+    mk({ id: 'mt', name: 'Microtubule highway: kinesin & dynein', short: 'Kinesin-1', upgrade: 'KIF5A', x: 150, y: AY, r: 2.6, labelDy: 6, draw() {},
       info: () => ({ title: 'Axonal transport', sub: 'Microtubules · kinesin-1 (KIF5) & cytoplasmic dynein', body: 'The axon has no protein factory to speak of, so nearly everything it needs must be made in the soma and carried. <b>Kinesin-1</b> walks toward microtubule plus ends — out to the terminal — in 8 nm steps, hauling vesicles and mitochondria (via the adaptors TRAK1/2 and Miro1). Synaptic-vesicle precursors ride kinesin-3 (KIF1A). <b>Dynein</b> brings worn-out organelles and signalling endosomes back.',
         facts: ['<b>Fast</b> transport (membrane cargo): ~50–400 mm/day (~0.5–5 µm/s). 1 cm takes roughly half an hour to five hours.', '<b>Slow</b> transport (cytosolic proteins such as clathrin, actin, many enzymes: "slow component b"): ~2–8 mm/day — days for 1 cm.', 'Mitochondria move at ~0.3–1 µm/s in stop-and-go fashion; most are stationary, anchored by syntaphilin.', 'Mutations in <i>KIF5A</i> cause hereditary spastic paraplegia and are linked to ALS; the longest axons suffer first.'],
         game: 'Transit is compressed to ~30 s (fast), ~38 s (mitochondria) and ~60 s (slow). One motor drawn = many.',
@@ -705,13 +770,13 @@ CG.registerLevel({
     /* ================= terminal (real scale + magnified inset) ================= */
     mk({ id: 'bxReal', name: 'Terminal bouton (true size)', short: 'bouton', x: BX.x, y: BX.y, r: 1.4, labelDy: 6, draw() {},
       info: { title: 'Axon terminal bouton — at true size', sub: '~1 µm · magnified ×25 in the inset to the right', body: 'Cortical axons release glutamate from thousands of swellings ("boutons"), most of them en passant along the axon, some at branch ends like this one. Each holds ~100–200 synaptic vesicles and often a mitochondrion.', facts: ['Roughly a third to a half of cortical boutons contain a mitochondrion.', 'Boutons are spaced every few µm along cortical axons.'] } });
-    mk({ id: 'bouton', name: 'Active zone: Cav2.1 + SNARE fusion', short: 'Active zone', x: BTN.x + BTN.r - 1.2, y: BTN.y, r: 3.2, labelDy: 18,
+    mk({ id: 'bouton', name: 'Active zone: Cav2.1 + SNARE fusion', short: 'Active zone', upgrade: 'CACNA1A', x: BTN.x + BTN.r - 1.2, y: BTN.y, r: 3.2, labelDy: 18,
       draw() {}, ready: () => lv('CACNA1A') < 2 && S.apWait.length > 0, onClick: () => release(true), badge: () => S.apWait.length ? 'spike!' : '',
       info: () => ({ title: 'Active zone — where vesicles fuse', sub: 'Presynaptic membrane facing the cleft', body: 'The arriving spike opens <b>Cav2.1 (P/Q-type)</b> Ca²⁺ channels clustered right next to docked vesicles. Ca²⁺ rises to tens of µM in nanodomains and binds <b>synaptotagmin-1</b> on the vesicle. The SNARE proteins — <b>syntaxin-1</b> and <b>SNAP-25</b> on the plasma membrane, <b>VAMP2 (synaptobrevin)</b> on the vesicle — are already partly zipped (helped by Munc18-1 and Munc13-1, held by complexin). Ca²⁺-bound synaptotagmin releases the clamp: the SNAREs zip fully and the membranes fuse in well under a millisecond.',
         facts: ['A vesicle is ~40 nm wide and holds a few thousand glutamate molecules.', 'The readily releasable pool is ~5–10 vesicles per active zone; a cortical synapse releases on only a fraction of spikes.', 'Botulinum toxin A cleaves SNAP-25 and tetanus toxin cleaves VAMP2 — both block release.', 'Nobel Prize 2013 (Rothman, Schekman, Südhof) for the vesicle-fusion machinery.'],
         game: 'You click to open Cav2.1 until CACNA1A is expressed (and shipped!); real channels are opened by the spike itself. Here every spike that finds a primed vesicle releases exactly 1 — real cortical synapses release on only ~10–50 % of spikes.',
         live: () => [['Spike waiting', S.apWait.length ? 'yes' : 'no'], ['Ready vesicles', Math.floor(res('rrp'))], ['Released / failures', S.stats.rel + ' / ' + S.stats.fail]] }) });
-    mk({ id: 'endo', name: 'Endocytosis: clathrin + dynamin', short: 'endocytosis', x: 256.5, y: 9.2, r: 2.4, labelDy: 6,
+    mk({ id: 'endo', name: 'Endocytosis: clathrin + dynamin', short: 'Endocytosis', upgrade: 'DNM1', x: 256.5, y: 9.2, r: 2.4, labelDy: 6,
       draw() {}, badge: () => S.spent || '',
       info: { title: 'Vesicle recycling — endocytosis', sub: 'Periactive zone around the active zone', body: 'After fusion the vesicle membrane is part of the plasma membrane. It is retrieved by endocytosis: adaptor AP-2 and <b>clathrin</b> form a coated pit, <b>dynamin-1</b> (a GTPase) assembles a collar and pinches it off, and Hsc70 strips the clathrin coat using ATP. Faster clathrin-independent "ultrafast" endocytosis also exists.',
         facts: ['Clathrin-mediated endocytosis takes ~10–20 s; ultrafast endocytosis ~50–100 ms.', 'A terminal has only ~100–200 vesicles; without recycling it would run dry within seconds of high-frequency firing.', 'Clathrin travels down the axon by slow axonal transport — days for a centimetre.'],
@@ -720,7 +785,7 @@ CG.registerLevel({
       can: () => S.spent < 1 ? 'No fused vesicle membrane to retrieve' : res('atpT') < 1 ? 'Terminal is out of ATP — ship mitochondria' : true,
       start() { S.spent--; g.res.add('atpT', -1); }, finish() { S.empty++; S.stats.endo++; } });
     boostable(st.endo, () => S.spent);
-    mk({ id: 'vglut', name: 'Refill & prime: VGLUT1 + V-ATPase', short: 'refill', x: 246, y: 13.5, r: 3.2, labelDy: 4,
+    mk({ id: 'vglut', name: 'Refill & prime: VGLUT1 + V-ATPase', short: 'VGLUT1', upgrade: 'SLC17A7', x: 246, y: 13.5, r: 3.2, labelDy: 4,
       draw() {}, badge: () => S.empty || '',
       info: { title: 'Refilling vesicles — VGLUT1 and the V-ATPase', sub: 'Synaptic vesicle membrane', body: 'The vesicular <b>V-ATPase</b> uses ATP to pump protons into the vesicle; <b>VGLUT1</b> (<i>SLC17A7</i>) then uses that electrochemical gradient to load glutamate. Refilled vesicles are docked and primed by Munc13-1 and Munc18-1, after NSF (an ATPase) has pulled apart the old, spent SNARE complexes.',
         facts: ['VGLUT1 is the dominant vesicular glutamate transporter of cortical and hippocampal excitatory neurons; VGLUT2 dominates in thalamus and brainstem.', 'Vesicular glutamate reaches ~100 mM or more.'],
@@ -729,7 +794,7 @@ CG.registerLevel({
       can: () => S.empty < 1 ? 'No empty vesicle — retrieve membrane first' : res('rrp') >= g.res.cap('rrp') ? 'Ready pool is full' : res('glu') < 1 ? 'No glutamate — wait for glutamine from the astrocyte' : res('atpT') < 1.5 ? 'Not enough terminal ATP' : true,
       start() { S.empty--; g.res.add('glu', -1); g.res.add('atpT', -1.5); }, finish() { g.res.add('rrp', 1); S.stats.refill++; } });
     boostable(st.vglut, () => S.empty);
-    mk({ id: 'tmito', name: 'Terminal mitochondria', short: 'mitochondria', x: BTN.x - 3, y: BTN.y + 7, r: 3, labelDy: 4,
+    mk({ id: 'tmito', name: 'Terminal mitochondria', short: 'Bouton mito', upgrade: 'MITO', x: BTN.x - 3, y: BTN.y + 7, r: 3, labelDy: 4,
       draw() {}, badge: () => '×' + S.tMito,
       info: () => ({ title: 'Mitochondria at the terminal', sub: 'Docked by syntaphilin · delivered by kinesin-1', body: 'ATP is used within milliseconds to seconds of being made and cannot diffuse a centimetre. The terminal therefore runs on <b>its own mitochondria</b>, which the soma must ship down the axon. Miro1 (<i>RHOT1</i>) — a Ca²⁺-sensing GTPase — and TRAK1 link them to kinesin-1; Ca²⁺ binding to Miro halts the kinesin motor, so mitochondria tend to stop where synapses are active.',
         facts: ['Presynaptic mitochondria also buffer Ca²⁺.', 'Terminals with a mitochondrion sustain release better during repetitive firing.', 'Glycolysis also contributes substantially: boutons without a mitochondrion depend on it, and glycolytic enzymes gather near vesicles during activity.'],
@@ -787,7 +852,7 @@ CG.registerLevel({
       desc: () => '+3 units of GluA1-containing AMPA receptors waiting in the spine\'s recycling endosome — the receptors CaMKII inserts during LTP.', onBuy: express, onGrant: () => { S.reserve += 3; } });
     g.shop.add({ id: 'CAMK2A', gene: 'CAMK2A', title: 'More CaMKIIα (made in the dendrite)', group: 'Plasticity', max: 2, level: 0, kind: 'local', col: C.camk, cost: cost([0, 70, 110]), req: plast,
       desc: () => 'Its mRNA travels into the dendrite and is translated right at the spine. More holoenzymes: CaMKII switches on faster when Ca²⁺ arrives.', onBuy: express });
-    g.shop.add({ id: 'KIF5A', gene: 'KIF5A', title: 'Kinesin-1 heavy chain', group: 'Logistics', max: 2, level: 0, kind: 'motor', col: '#9be7ff', cost: cost([0, 70, 120]), req: tut,
+    g.shop.add({ id: 'KIF5A', gene: 'KIF5A', title: 'Kinesin-1 heavy chain', group: 'Logistics', max: 2, level: 0, kind: 'motor', col: '#4fc3f7', cost: cost([0, 70, 120]), req: tut,
       desc: () => 'More kinesin-1 motors: +1 cargo can travel down the axon by fast transport at the same time. (Game simplification: one motor pool for all fast cargo — really, synaptic-vesicle precursors carrying VGLUT1 ride kinesin-3/KIF1A.)', onBuy: express });
     g.shop.add({ id: 'MITO', gene: 'RHOT1 · TRAK1', title: 'Ship a mitochondrion', group: 'Logistics', max: 4, level: 0, cost: cost([0, 60, 80, 100, 120]), req: term,
       desc: () => 'Miro1 + TRAK1 hook a mitochondrion onto kinesin-1. It walks ~1 cm, docks at the terminal and makes ATP there.', onBuy: shipMito });
@@ -795,7 +860,7 @@ CG.registerLevel({
       desc: () => 'Fast axonal transport (~1 cm). More Cav2.1 at the active zone: every arriving spike opens them <b>by itself</b> (in the game every spike then releases a vesicle if one is primed; real release is probabilistic).', onBuy: express });
     g.shop.add({ id: 'SLC17A7', gene: 'SLC17A7', title: 'VGLUT1 vesicular glutamate transporter', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'fast', col: C.glu, cost: cost([0, 0, 75]), req: term,
       desc: () => 'Fast transport on synaptic-vesicle precursors. Empty vesicles are refilled and primed <b>automatically</b>.', onBuy: express });
-    g.shop.add({ id: 'DNM1', gene: 'DNM1 · CLTC', title: 'Dynamin-1 + clathrin', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'slow', col: '#c4b5fd', cost: cost([0, 0, 70]), req: term,
+    g.shop.add({ id: 'DNM1', gene: 'DNM1 · CLTC', title: 'Dynamin-1 + clathrin', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'slow', col: '#9b7bff', cost: cost([0, 0, 70]), req: term,
       desc: () => 'Cytosolic proteins: they travel by <b>slow</b> axonal transport (takes longest). Vesicle membrane is retrieved <b>automatically</b>.', onBuy: express });
 
     /* ================= objectives ================= */
@@ -805,9 +870,9 @@ CG.registerLevel({
       { text: 'Import glucose', why: 'Click the green <b>GLUT3</b> transporter on the left of the cell body — twice.', hint: 'Neurons run on glucose from the blood. Click <b>GLUT3</b> in the soma membrane to let glucose in (2×).', target: 'glut3',
         onStart: () => view('soma', true), progress: () => [Math.min(2, S.stats.imp), 2], check: () => S.stats.imp >= 2 },
       { text: 'Burn it in a mitochondrion', why: '1 glucose + O₂ → ~30 ATP (glycolysis + oxidative phosphorylation).', hint: 'Click the orange <b>mitochondria</b> on the right of the soma.', target: 'mito', check: () => S.stats.ox >= 1 },
-      { text: 'Receive a synaptic input', why: 'When glutamate appears in the cleft of the magnified spine, click the spine: AMPA receptors open, Na⁺ flows in.', hint: 'This box is your input spine magnified ×25. When glutamate (orange) lands in the cleft, click the <b>spine</b>.', target: 'spine',
+      { text: 'Receive a synaptic input', why: 'When glutamate lands in the magnified spine’s cleft, click the spine: AMPA receptors open, Na⁺ flows in.', hint: 'This box is your input spine magnified ×25. When glutamate (orange) lands in the cleft, click the <b>spine</b>.', target: 'spine',
         onStart: () => { S.inputOn = true; S.inT = 2.2; view('input', true); }, check: () => S.stats.epsp >= 1 },
-      { text: 'Sum inputs to threshold (−55 mV)', why: 'One EPSP is far too small. Let 2–3 inputs queue up, then click them in quick succession. Watch the membrane-potential trace.', hint: 'Temporal summation: EPSPs add up if they arrive before the previous ones decay. Reach <b>−55 mV</b>.', target: 'spine',
+      { text: 'Sum inputs to threshold (−55 mV)', why: 'One EPSP is far too small. Let 2–3 inputs queue up, then click them fast. Watch the membrane-potential trace.', hint: 'Temporal summation: EPSPs add up if they arrive before the previous ones decay. Reach <b>−55 mV</b>.', target: 'spine',
         progress: () => [Math.max(0, Math.round(Math.max(...S.hist.slice(-60), -70) + 70)), 15], check: () => S.reachedThr },
       { text: 'Fire an action potential', why: 'Click the <b>axon initial segment</b> while V<sub>m</sub> is above threshold. Nav1.6 opens → +30 mV.', hint: 'Above threshold! Click the <b>AIS</b> (the start of the axon) before V<sub>m</sub> decays. If you miss, sum a few more inputs.', target: 'ais',
         onStart: () => view('ais', true), check: () => S.stats.ap >= 1 },
@@ -816,9 +881,9 @@ CG.registerLevel({
         onStart: () => view('output', true), check: () => S.stats.rel >= 1 },
       { text: 'Reset the synapse', why: 'Astrocyte clears the cleft · endocytosis retrieves the membrane · VGLUT1 refills a vesicle.', hint: 'Three clean-up steps, all in the magnified terminal. Follow the dashed marker.', target: 'astro',
         progress: () => [(S.stats.cleared >= 1) + (S.stats.endo >= 1) + (S.stats.refill >= 1), 3], check: () => S.stats.cleared >= 1 && S.stats.endo >= 1 && S.stats.refill >= 1 },
-      { text: 'Pay the bill: recharge the gradient', why: 'Every EPSP and spike let Na⁺ in and K⁺ out. 1 ATP pumps 3 Na⁺ out and 2 K⁺ in. Bring the gradient back to 100 %.', hint: 'Click the <b>Na⁺/K⁺ pump</b> on the right edge of the soma until the gradient is full.', target: 'nak',
+      { text: 'Pay the bill: recharge the gradient', why: 'EPSPs and spikes let Na⁺ in and K⁺ out. 1 ATP pumps 3 Na⁺ out, 2 K⁺ in. Bring the gradient back to 100 %.', hint: 'Click the <b>Na⁺/K⁺ pump</b> on the right edge of the soma until the gradient is full.', target: 'nak',
         onStart: () => view('soma', true), progress: () => [Math.round(res('grad')), 100], check: () => S.stats.pump >= 1 && res('grad') >= 99.5 },
-      { text: 'Express your first gene: ATP1A3', why: 'Genes are read in the nucleus, translated on the ER, sorted in the Golgi. More Na⁺/K⁺ pumps run <b>by themselves</b>.', hint: 'Make ATP (glucose → mitochondria), then <b>Genome</b> → <i>ATP1A3</i>. Watch the mRNA leave the nucleus.',
+      { text: 'Express your first gene: ATP1A3', why: 'Genes are read in the nucleus, made on the ER, sorted in the Golgi. More Na⁺/K⁺ pumps run <b>by themselves</b>.', hint: 'Make ATP (glucose → mitochondria), then <b>Genome</b> → <i>ATP1A3</i>. Watch the mRNA leave the nucleus.',
         onStart: () => { S.geneTut = true; }, progress: () => [Math.min(lv('ATP1A3') >= 2 ? 90 : Math.floor(res('atp')), 90), 90], check: () => lv('ATP1A3') >= 2 },
       { text: 'Relay 5 spikes on your own', why: 'Run the whole loop: inputs → AIS → bouton → reset — and keep making ATP.', hint: 'Now it is all up to you, and the whole <b>Genome</b> is unlocked. Lit view buttons show where something is waiting.',
         onStart: () => { S.tut = false; S.tutDone = true; mark(); view(phone() ? 'cell' : 'all', true); }, progress: () => [Math.min(5, S.stats.rel - S.mark), 5], check: () => S.stats.rel - S.mark >= 5 },
@@ -827,12 +892,12 @@ CG.registerLevel({
       { text: 'Ship a mitochondrion to the terminal', why: 'The terminal makes its own ATP — but only with mitochondria the soma sends.', hint: 'Genome → <i>RHOT1 · TRAK1</i>. While kinesin-1 carries it (~40 s), order the terminal genes — they must travel too.', onStart: () => { S.termOpen = true; view('axon', true); }, check: () => S.tMito >= 2 },
       { text: 'Automate the terminal', why: 'Express <i>CACNA1A</i>, <i>SLC17A7</i> and <i>DNM1·CLTC</i>. They must travel ~1 cm — clathrin & dynamin by slow transport.', hint: 'Terminal proteins arrive late: plan ahead. <i>KIF5A</i> lets more fast cargo travel at once.',
         onStart: () => { S.ischAt = g.t + 45; }, progress: () => [(lv('CACNA1A') >= 2) + (lv('SLC17A7') >= 2) + (lv('DNM1') >= 2), 3], check: () => lv('CACNA1A') >= 2 && lv('SLC17A7') >= 2 && lv('DNM1') >= 2 },
-      { text: 'Relay a high-frequency train (' + TRAIN + ' spikes)', why: 'A burst drains vesicles and ATP. Keep the terminal stocked: mitochondria, recycling, refilling. Clicking <b>endocytosis</b> or <b>refill</b> runs an extra cycle.', hint: 'Short-term depression is real: if the ready pool empties, spikes fail. More terminal mitochondria help.',
+      { text: 'Relay a high-frequency train (' + TRAIN + ' spikes)', why: 'A burst drains vesicles and ATP: keep the terminal stocked. Clicking <b>endocytosis</b> or <b>refill</b> runs an extra cycle.', hint: 'Keep the terminal stocked: mitochondria, recycling, refilling. Short-term depression is real: if the ready pool empties, spikes fail. More terminal mitochondria help.',
         onStart: () => { view('output', true); g.after(2, startBurst); }, progress: () => [S.trainDone ? TRAIN : S.burst ? Math.min(TRAIN, S.burst.n) : 0, TRAIN], check: () => S.trainDone },
       { text: 'Stock the spine with GluA1 receptors', why: 'LTP needs spare AMPA receptors waiting near the synapse.', hint: 'Genome → <i>GRIA1</i>. (<i>CAMK2A</i> makes LTP faster.)', check: () => lv('GRIA1') >= 1 },
-      { text: 'Induce LTP: double the synapse', why: 'Pair input with output again and again: NMDA Ca²⁺ → CaMKII → AMPA receptors inserted. CaMKII activity decays again (phosphatases undo Thr286) if the pairings stop.', hint: 'Click the lavender upstream <b>bouton</b> to deliver a theta burst (in brain-slice experiments a stimulating electrode does this). You fire right after its input, so Ca²⁺ enters through NMDA receptors. Keep CaMKII lit.', target: 'pre',
+      { text: 'Induce LTP: double the synapse', why: 'Pair input with output repeatedly: NMDA Ca²⁺ → CaMKII → AMPA receptors inserted. CaMKII decays if you stop.', hint: 'CaMKII activity decays again (phosphatases undo Thr286) if the pairings stop. Click the lavender upstream <b>bouton</b> to deliver a theta burst (in brain-slice experiments a stimulating electrode does this). You fire right after its input, so Ca²⁺ enters through NMDA receptors. Keep CaMKII lit.', target: 'pre',
         onStart: () => { S.ltpOn = true; view('input', true); }, progress: () => [Math.max(0, res('ampa') - 4), 4], check: () => res('ampa') >= 8 },
-      { text: 'Make it last: late-phase LTP', why: 'Early LTP fades within hours unless new proteins are made. Strong, repeated activity sends a Ca²⁺-triggered signal to the nucleus (CREB); new mRNAs are transcribed, and their proteins are captured by the potentiated, "tagged" synapse.', hint: 'Keep delivering theta bursts. Every spike you fire now feeds the <b>signal to the nucleus</b> (bar in the spine box); it fades if you pause. (Compressed: real consolidation takes an hour or more.)', target: 'pre',
+      { text: 'Make it last: late-phase LTP', why: 'Early LTP fades in hours unless new proteins are made: a Ca²⁺ signal to the nucleus (CREB) starts new genes.', hint: 'Strong, repeated activity sends a Ca²⁺-triggered signal to the nucleus (CREB); new mRNAs are transcribed, and their proteins are captured by the potentiated, "tagged" synapse. Keep delivering theta bursts. Every spike you fire now feeds the <b>signal to the nucleus</b> (bar in the spine box); it fades if you pause. (Compressed: real consolidation takes an hour or more.)', target: 'pre',
         progress: () => [S.consol ? 100 : Math.floor(S.nucSig), 100], check: () => S.consol, onDone: () => g.after(2.5, finish) },
     ]);
     /* tutorial: each of the first 10 objectives stays on screen >= 7 s, time to read it */
@@ -873,24 +938,26 @@ CG.registerLevel({
     if (S.follow && S.spikes.length) followSpike();
   },
 
-  bg(ctx, g, W, H) { const gr = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * .75); gr.addColorStop(0, '#0d1d2e'); gr.addColorStop(1, '#060c16'); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H); },
+  /* pale lavender neuropil */
+  bg(ctx, g, W, H) { const gr = ctx.createRadialGradient(W / 2, H * .45, 0, W / 2, H * .45, Math.max(W, H) * .75); gr.addColorStop(0, C.bg0); gr.addColorStop(.6, C.bg1); gr.addColorStop(1, C.bg2); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H); },
 
   drawBack(c) {
-    declutter();
-    drawNeuropil(c); drawCapillary(c); drawAstroMain(c); drawInterneuron(c); drawDendrites(c); drawAxon(c); drawSoma(c); drawOligo(c);
+    reframe(); declutter();
+    drawNeuropil(c); drawCapillary(c); drawAstroMain(c); drawInterneuron(c); drawOligo(c);
+    drawNeuron(c); drawSoma(c); drawAxonDetail(c); drawSpineReal(c); drawCallouts(c);
     drawInsetIn(c); drawInsetOut(c); drawLabels();
   },
   drawMid(c) { drawCargo(c); },
   drawFront(c) {
     drawSpikes(c);
     if (g.hover && g.hover.nav) { S.navHover = g.hover.nav[0]; g.hover = null; } else if (!g.hover) S.navHover = null;
-    c.save(); c.setTransform(g.dpr, 0, 0, g.dpr, 0, 0); drawScope(c); drawNav(c); c.restore();
+    c.save(); c.setTransform(g.dpr, 0, 0, g.dpr, 0, 0); insetTab(c, II, phone() ? 'Input spine · ×25' : 'Input synapse on a spine · ×25'); insetTab(c, IO, phone() ? 'Output synapse · ×25' : 'Output: your bouton → next neuron · ×25'); drawScope(c); drawNav(c); c.restore();
   },
 });
 
 /* hide station labels that would pile up when zoomed out (thresholds in screen px per µm) */
-const LABEL_MIN = { glut3: 4, mito: 4, nak: 4, er: 7, golgi: 7, gaba: 6.5, ais: 1.5, node: 1.6, oligo: 1.6, bxReal: 1.6, cap: 1.4, astroMain: 2.5,
-  bouton: 4.2, endo: 4.2, vglut: 4.2, tmito: 4.2, astro: 4.2, post: 4.2 };
+const LABEL_MIN = { glut3: 6, mito: 6, nak: 6, er: 12, golgi: 12, gaba: 9, ais: 1.5, node: 4, oligo: 2.2, bxReal: 4, cap: 2.2, astroMain: 2.5, mt: 3,
+  spine: 2.5, camk: 6, bouton: 4.2, endo: 4.2, vglut: 4.2, tmito: 4.2, astro: 4.2, post: 4.2 };
 function declutter() {
   const sc = g.scale;
   for (const s of g.stations) {
@@ -898,7 +965,10 @@ function declutter() {
     if (s.baseNoLabel == null) s.baseNoLabel = !!s.noLabel;
     const [sx, sy] = g.w2s(s.x, s.y), rr = Math.max(s.r * sc, 14);
     s.underUI = underUI(sx, sy, rr * .6, rr * .6);
-    s.noLabel = s.baseNoLabel || (LABEL_MIN[s.id] && sc < LABEL_MIN[s.id]) || underUI(sx, sy + rr + (s.labelDy || 11), (s.short || s.name).length * 3.2, 7);
+    if (s.baseDy == null) s.baseDy = s.labelDy || 0;
+    s.labelDy = s.id === 'spine' ? 8.5 * sc - 4 : s.baseDy;                /* the spine's tag sits on its neck, clear of CaMKII's */
+    if (g.hintTarget === s.id && s.upgrade) s.labelDy += 20;              /* keep the tag clear of the engine's spotlight ring */
+    s.noLabel = s.baseNoLabel || (LABEL_MIN[s.id] && sc < LABEL_MIN[s.id]) || (s.id === 'camk' && !S.trainDone) || underUI(sx, sy + rr + (s.labelDy || 11), (s.short || s.name).length * 3.2, 7);
   }
 }
 function nodeInfo() {
@@ -914,327 +984,326 @@ function clearExGlu() {
 
 /* =========================================================================================== drawing */
 function drawNeuropil(c) {
-  c.fillStyle = '#9fb7d6';
-  for (const p of S.neuropil) { c.globalAlpha = p.a; c.beginPath(); c.arc(p.x, p.y, p.r, 0, TAU); c.fill(); }
-  c.globalAlpha = .06; c.strokeStyle = '#9fb7d6'; c.lineWidth = .35;
+  c.fillStyle = C.pil;
+  for (const p of S.neuropil) { c.globalAlpha = Math.min(.5, p.a * 3.5); c.beginPath(); c.arc(p.x, p.y, Math.max(p.r, 1.6 * g.px), 0, TAU); c.fill(); }
+  c.globalAlpha = .7; c.strokeStyle = '#ddd4f7'; c.lineCap = 'round'; c.lineWidth = minW(.9, 3.5);
   for (const f of S.fibres) { c.beginPath(); c.moveTo(f[0], f[1]); c.quadraticCurveTo((f[0] + f[2]) / 2 + f[4], (f[1] + f[3]) / 2 - f[4], f[2], f[3]); c.stroke(); }
   c.globalAlpha = 1;
 }
 function drawCapillary(c) {
-  const x = -48;
-  c.fillStyle = S.isch ? '#3a1f2a' : '#4a1f2c'; c.fillRect(x - 3.4, -26, 6.8, 98);
-  c.strokeStyle = '#c0697a'; c.lineWidth = .7; c.beginPath(); c.moveTo(x - 3.4, -26); c.lineTo(x - 3.4, 72); c.moveTo(x + 3.4, -26); c.lineTo(x + 3.4, 72); c.stroke();
+  const x = -48, y0 = -26, y1 = 80, hw = 3.4, wall = Math.min(hw * .45, minW(.8, 3.5));
+  c.beginPath(); c.roundRect(x - hw, y0, hw * 2, y1 - y0, hw); c.fillStyle = C.vessel; c.fill(); c.strokeStyle = INK; c.lineWidth = ow(3); c.stroke();
+  c.save(); c.beginPath(); c.roundRect(x - hw + wall, y0 + wall, (hw - wall) * 2, y1 - y0, hw - wall); c.fillStyle = S.isch ? '#f6eef0' : C.plasma; c.fill(); c.clip();
   for (let i = 0; i < 9; i++) {
-    const y = -26 + ((i * 12 + S.rbc) % 98);
-    D.ellipse(c, x, y, 2.6, 1.3, .15, S.isch ? '#8a3a46' : '#e0485a', 'rgba(0,0,0,.35)', g.px); D.ellipse(c, x, y, 1.2, .5, .15, 'rgba(0,0,0,.18)');
+    const y = y0 + ((i * 12 + S.rbc) % 98);
+    D.ellipse(c, x, y, 2.4, 1.2, .15, S.isch ? '#eab0b7' : C.rbc, INK, thin(2, 1.2, .25)); D.ellipse(c, x, y, 1.1, .42, .15, 'rgba(255,255,255,.35)');
   }
-  for (let i = 0; i < 7; i++) { const y = -20 + ((i * 14 + S.rbc * .6) % 90); D.glucose(c, x + 5 + (i % 3) * 2.2, y, .5, i + g.t * .3); }
+  c.restore();
+  for (let i = 0; i < 7; i++) { const y = -20 + ((i * 14 + S.rbc * .6) % 90); D.glucose(c, x + 5.5 + (i % 3) * 2.2, y, Math.max(.5, 3 * g.px), i + g.t * .3); }
 }
 function drawAstroMain(c) {
-  const ax = -34, ay = 54; c.save(); c.globalAlpha = .45; c.strokeStyle = C.astro; c.lineCap = 'round';
-  const arms = [[-11, -4, .8], [-6, -14, .7], [5, -13, .6], [12, -3, .6], [9, 10, .6], [-4, 12, .6], [-13, 8, .6], [2, -20, .4]];
-  for (const a of arms) { c.lineWidth = a[2]; c.beginPath(); c.moveTo(ax, ay); c.quadraticCurveTo(ax + a[0] * .5 + 2, ay + a[1] * .5 - 1, ax + a[0], ay + a[1]); c.stroke(); }
-  c.lineWidth = 1.3; c.beginPath(); c.moveTo(ax - 11, ay - 4); c.lineTo(-44.6, ay - 6); c.stroke();          // endfoot onto the capillary
-  D.circle(c, -45, ay - 6, 1.4, C.astro); D.circle(c, ax, ay, 2.6, C.astro, '#ffd1e8', g.px);
-  c.restore();
+  const ax = -34, ay = 54, arms = [[-11, -4, .8], [-6, -14, .7], [5, -13, .6], [12, -3, .6], [9, 10, .6], [-4, 12, .6], [-13, 8, .6], [2, -20, .4]];
+  for (const ink of [1, 0]) {
+    const o = ink ? 2 * ow(2) : 0; c.strokeStyle = ink ? INK : C.astro; c.lineCap = 'round';
+    for (const a of arms) { c.lineWidth = minW(a[2], 3) + o; c.beginPath(); c.moveTo(ax, ay); c.quadraticCurveTo(ax + a[0] * .5 + 2, ay + a[1] * .5 - 1, ax + a[0], ay + a[1]); c.stroke(); }
+    c.lineWidth = minW(1.3, 4) + o; c.beginPath(); c.moveTo(ax - 11, ay - 4); c.lineTo(-44.6, ay - 6); c.stroke();          // endfoot onto the capillary
+    D.circle(c, -45, ay - 6, 1.4 + o / 2, ink ? INK : C.astro); D.circle(c, ax, ay, Math.max(2.6, 5 * g.px) + o / 2, ink ? INK : C.astro);
+  }
+  D.circle(c, ax - .6, ay - .6, Math.max(.9, 1.8 * g.px), 'rgba(255,255,255,.55)');
 }
 function drawInterneuron(c) {
-  c.save(); c.strokeStyle = C.gaba; c.globalAlpha = .55; c.lineWidth = .35;
-  c.beginPath(); c.moveTo(-40, 72); c.bezierCurveTo(-30, 40, -18, 26, -9, 13); c.lineTo(-5.6, 11); c.stroke();
-  c.beginPath(); c.moveTo(-18, 26); c.quadraticCurveTo(-14, 16, -11.5, 9.5); c.stroke();
-  D.circle(c, -11.5, 9.6, .7, '#203a5c', C.gaba, 2 * g.px); D.circle(c, -14.5, 20, .55, '#203a5c', C.gaba, 2 * g.px);
-  c.restore();
+  const paths = [cc => { cc.moveTo(-40, 72); cc.bezierCurveTo(-30, 40, -18, 26, -9, 13); cc.lineTo(-5.6, 11); }, cc => { cc.moveTo(-18, 26); cc.quadraticCurveTo(-14, 16, -11.5, 9.5); }];
+  for (const ink of [1, 0]) for (const p of paths) { c.beginPath(); p(c); c.lineCap = 'round'; c.strokeStyle = ink ? INK : C.gaba; c.lineWidth = minW(.35, 2.2) + (ink ? 2 * ow(1.5) : 0); c.stroke(); }
+  for (const b of [[-11.5, 9.6, .7], [-14.5, 20, .55]]) D.circle(c, b[0], b[1], Math.max(b[2], 3 * g.px), '#a9c4ff', INK, ow(2));
 }
-/* how "zoomed out" we are: 1 at ≤ 1.2 px/µm (phone overview), 0 at ≥ 5 px/µm. Used to give the thin neuron a fluorescent glow. */
-function lowZoom() { return U.clamp((5 - g.scale) / 3.8, 0, 1); }
-function haloStroke(c, pathFn, w, lo) {
-  c.save(); c.strokeStyle = C.mem; c.lineCap = 'round'; c.lineJoin = 'round';
-  for (const [k, a] of [[12, .07], [6, .12], [2.8, .3]]) { c.globalAlpha = a * lo; c.lineWidth = w + k * g.px; pathFn(); c.stroke(); }
-  c.restore();
+function drawOligo(c) {
+  const o = st.oligo, arms = [cc => { cc.moveTo(o.x, o.y); cc.quadraticCurveTo((o.x + 84) / 2, o.y - 6, 84, AY); }, cc => { cc.moveTo(o.x, o.y); cc.quadraticCurveTo((o.x + 148) / 2, o.y - 6, 148, AY); },
+    cc => { cc.moveTo(o.x, o.y); cc.quadraticCurveTo(o.x + 10, o.y + 6, o.x + 22, o.y + 16); }, cc => { cc.moveTo(o.x, o.y); cc.quadraticCurveTo(o.x - 8, o.y + 8, o.x - 20, o.y + 18); }];
+  for (const ink of [1, 0]) for (const a of arms) { c.beginPath(); a(c); c.lineCap = 'round'; c.strokeStyle = ink ? INK : C.oligo; c.lineWidth = minW(.5, 2.6) + (ink ? 2 * ow(1.8) : 0); c.stroke(); }
+  D.circle(c, o.x, o.y, Math.max(3, 6 * g.px), C.oligoL, INK, ow(2.5)); D.circle(c, o.x, o.y, Math.max(1.6, 3 * g.px), P.nucleus, INK, ow(1.5));
 }
-function drawDendrites(c) {
-  c.lineCap = 'round'; c.lineJoin = 'round';
-  const lo = lowZoom();
-  if (lo > 0) for (const d of DEND) for (let i = 1; i < d.p.length; i++) haloStroke(c, () => { c.beginPath(); c.moveTo(d.p[i - 1][0], d.p[i - 1][1]); c.lineTo(d.p[i][0], d.p[i][1]); }, (d.w[i - 1] + d.w[i]) / 2, lo);
-  const inner = lo > .55 ? '#28588a' : lo > .2 ? '#1e4468' : C.cyt;
-  for (const pass of [0, 1]) for (const d of DEND) {
-    for (let i = 1; i < d.p.length; i++) {
-      const w = (d.w[i - 1] + d.w[i]) / 2;
-      c.strokeStyle = pass ? inner : C.mem; c.lineWidth = pass ? w : Math.max(w + .45, w + 1.6 * g.px);
-      c.beginPath(); c.moveTo(d.p[i - 1][0], d.p[i - 1][1]); c.lineTo(d.p[i][0], d.p[i][1]); c.stroke();
-    }
-  }
-  /* spines: neck + head, all in two batched paths */
-  c.strokeStyle = C.mem; c.lineWidth = .18; c.beginPath();
+
+/* ---------- the neuron: one flat silhouette (dendrites + spines + soma + hillock + axon + bouton), ink pass then fill pass ---------- */
+const axonW = () => minW(1.15, 5);
+function spinePass(c, ink) {
+  if (g.scale < 2) return;
+  c.globalAlpha = U.clamp((g.scale - 2) / 1.5, 0, 1);
+  const o = ink ? 2 * thin(1.3, .3, .55) : 0, col = ink ? INK : C.cyt;
+  c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round'; c.lineWidth = minW(.2, 1.4) + o; c.beginPath();
   for (const s of S.spines) { c.moveTo(s.x0, s.y0); c.lineTo(s.x1, s.y1); }
-  c.stroke();
-  c.fillStyle = C.mem; c.beginPath();
-  for (const s of S.spines) { c.moveTo(s.x1 + s.r, s.y1); c.arc(s.x1, s.y1, s.r, 0, TAU); }
-  c.fill();
-  /* the special input spine + upstream axon contacting it */
-  const hr = .35 + .03 * (res('ampa') - 4);
-  c.strokeStyle = C.mem; c.lineWidth = .2; c.beginPath(); c.moveTo(-20, -46.9); c.lineTo(SPR.x, SPR.y); c.stroke();
-  D.circle(c, SPR.x, SPR.y, hr, '#ffd166', C.mem, .08);
-  c.strokeStyle = C.other; c.lineWidth = .25; c.beginPath(); c.moveTo(-30, -66); c.quadraticCurveTo(-22, -56, SPR.x - .2, SPR.y - .75); c.stroke();
-  D.circle(c, SPR.x - .15, SPR.y - .7, .38, '#2a2440', C.other, .08);
-  const pulse = (g.t * 1.4) % 1; D.circle(c, SPR.x, SPR.y, 1 + pulse * 2.5, null, `rgba(255,209,102,${.7 * (1 - pulse)})`, 1.6 * g.px);
-  /* callout lines to the inset */
-  c.save(); c.setLineDash([1.2, 1.2]); c.strokeStyle = 'rgba(94,234,212,.45)'; c.lineWidth = 1.2 * g.px;
-  c.beginPath(); c.moveTo(SPR.x - .4, SPR.y - .4); c.lineTo(II.x0 + II.w, II.y0); c.moveTo(SPR.x - .4, SPR.y + .4); c.lineTo(II.x0 + II.w, II.y0 + II.h); c.stroke(); c.restore();
-  /* back-propagating AP glow into the dendrite */
-  if (S.bapT != null) { const q = pathAt(SPINE_PATH.slice().reverse(), S.bapT / .7); D.glow(c, q.x, q.y, 4, C.na, .55 * (1 - S.bapT / .7) + .2); }
+  c.stroke(); c.beginPath();
+  for (const s of S.spines) { const r = Math.max(s.r, 1.4 * g.px) + o / 2; c.moveTo(s.x1 + r, s.y1); c.arc(s.x1, s.y1, r, 0, TAU); }
+  c.fill(); c.globalAlpha = 1;
 }
+function neuronPass(c, ink) {
+  const o = ink ? 2 * ow(2.6) : 0, col = ink ? INK : C.cyt;
+  c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round'; c.lineJoin = 'round';
+  for (const d of DEND) for (let i = 1; i < d.p.length; i++) { c.lineWidth = minW((d.w[i - 1] + d.w[i]) / 2, 3.4) + o; c.beginPath(); c.moveTo(d.p[i - 1][0], d.p[i - 1][1]); c.lineTo(d.p[i][0], d.p[i][1]); c.stroke(); }
+  /* axon hillock: a cone tapering from the soma into the axon */
+  c.beginPath(); c.moveTo(1, 7.5); c.lineTo(10, 6.5); c.quadraticCurveTo(8.4, 11.5, 7.6, 14.2); c.lineTo(6, 14.2); c.quadraticCurveTo(4.5, 11, 1, 7.5); c.closePath(); c.fill(); if (ink) { c.lineWidth = o; c.stroke(); }
+  const aw = axonW(); c.lineWidth = aw + o;
+  poly(c, HILL); c.lineTo(BRK.x1, AY); c.stroke();
+  c.beginPath(); c.moveTo(BRK.x2, AY); c.lineTo(NODES[2] + .5, AY); c.stroke();
+  c.lineWidth = minW(.62, 3.2) + o; c.beginPath(); c.moveTo(NODES[2], AY); c.lineTo(BX.x - .4, AY); c.stroke();     // thin unmyelinated pre-terminal
+  D.circle(c, BX.x, BX.y, Math.max(BX.r, 3.4 * g.px) + o / 2, col);
+  somaPath(c);
+  if (ink) { c.fill(); c.lineWidth = o; c.stroke(); }
+  else { const gr = c.createRadialGradient(-3, -5, 1, 0, 0, 16); gr.addColorStop(0, C.cyt0); gr.addColorStop(1, C.cyt); c.fillStyle = gr; c.fill(); }
+}
+function drawNeuron(c) { spinePass(c, true); neuronPass(c, true); spinePass(c, false); neuronPass(c, false); }
 function drawSoma(c) {
-  const lo = lowZoom();
-  if (lo > 0) { D.glow(c, 0, -1, 30, C.mem, .22 * lo); haloStroke(c, () => somaPath(c), .45, lo); }
-  const gr = c.createRadialGradient(-3, -4, 1, 0, 0, 18); gr.addColorStop(0, '#24507a'); gr.addColorStop(1, C.cyt);
-  somaPath(c); c.fillStyle = gr; c.fill(); c.strokeStyle = C.mem; c.lineWidth = .45; c.stroke();
+  if (g.scale < 2) return;
   /* Nissl bodies (rough ER stacks) */
-  c.strokeStyle = 'rgba(79,214,180,.8)'; c.lineWidth = .32;
   for (const n of [[-6, -5, -.4], [6, -5.5, .5], [-8.3, 4.5, 1.2], [5.8, 7.4, -.2], [-3, 7.6, .1]]) {
-    for (let k = 0; k < 3; k++) { c.beginPath(); c.arc(n[0] + Math.cos(n[2]) * k * .6, n[1] + Math.sin(n[2]) * k * .6 + 3, 3 + k * .2, -Math.PI / 2 - .5 + n[2], -Math.PI / 2 + .5 + n[2]); c.stroke(); }
+    for (let k = 0; k < 3; k++) { c.beginPath(); c.arc(n[0] + Math.cos(n[2]) * k * .6, n[1] + Math.sin(n[2]) * k * .6 + 3, 3 + k * .2, -Math.PI / 2 - .5 + n[2], -Math.PI / 2 + .5 + n[2]); tube(c, .32, C.er, thin(1.2, .32, .35)); }
   }
-  c.fillStyle = '#d9c7a3'; for (let i = 0; i < 26; i++) { const a = i * 2.39, r = 6.2 + (i % 5) * .9; D.circle(c, Math.cos(a) * r * .95, 1 + Math.sin(a) * r * .9, .13, '#d9c7a3'); }
+  for (let i = 0; i < 26; i++) { const a = i * 2.39, r = 6.2 + (i % 5) * .9; D.circle(c, Math.cos(a) * r * .95, 1 + Math.sin(a) * r * .9, .14, P.ribo2, INK, thin(1, .14, .3)); }
   /* Golgi stacks at the base of the apical dendrite */
-  c.strokeStyle = C.golgi; c.lineWidth = .38;
-  for (let k = 0; k < 4; k++) { c.beginPath(); c.arc(0, -6.3 + k * .62, 4.1 - k * .35, -Math.PI / 2 - .55, -Math.PI / 2 + .55); c.stroke(); }
+  for (let k = 0; k < 4; k++) { c.beginPath(); c.arc(0, -6.3 + k * .62, 4.1 - k * .35, -Math.PI / 2 - .55, -Math.PI / 2 + .55); tube(c, .36, C.golgi, thin(1.2, .36, .35)); }
   /* mitochondria (to scale: ~0.5 × 1–2 µm) */
   mitoC(c, -7.6, 6, 1.8, .5, .6); mitoC(c, -4.5, -10, 1.5, .45, -.3); mitoC(c, 4.6, -10.2, 1.4, .45, .5); mitoC(c, -9, -.5, 1.6, .5, 1.3); mitoC(c, 3, 8, 1.6, .5, .1);
   for (const m of [[0, -24, 1.6], [-6, 22, 1.3], [-1, -50, 1.2]]) mitoC(c, m[0], m[1], m[2], .4, Math.PI / 2);
 }
 function drawNucleus(c, s) {
-  const gr = c.createRadialGradient(s.x - 1.5, s.y - 1.5, .5, s.x, s.y, s.r); gr.addColorStop(0, '#4b3f8f'); gr.addColorStop(1, '#2d2560');
-  D.circle(c, s.x, s.y, s.r, gr); D.bilayer(c, cc => cc.arc(s.x, s.y, s.r, 0, TAU), .35, '#b3a6f5');
-  for (let i = 0; i < 12; i++) { const a = i / 12 * TAU + .2; D.circle(c, s.x + Math.cos(a) * s.r, s.y + Math.sin(a) * s.r, .16, '#efeaff'); }
-  D.circle(c, s.x + 1.2, s.y - 1, 1.3, 'rgba(126,104,220,.95)');                // nucleolus
-  c.strokeStyle = 'rgba(229,140,192,.6)'; c.lineWidth = .22;
+  D.circle(c, s.x, s.y, s.r, P.nucleus, INK, ow(2.6));
+  D.circle(c, s.x - 1.7, s.y - 1.9, 1.3, 'rgba(255,255,255,.22)');
+  c.strokeStyle = P.chromatin; c.lineWidth = minW(.22, 1.3); c.lineCap = 'round';
   for (let i = 0; i < 10; i++) { const a = i * 2.4 + 1, d = s.r * (.25 + .5 * ((i * 37 % 10) / 10)); c.beginPath(); c.arc(s.x + Math.cos(a) * d, s.y + Math.sin(a) * d, .7, a, a + 2.4); c.stroke(); }
+  D.circle(c, s.x + 1.2, s.y - 1, 1.3, P.nucleolus, INK, thin(2, 1.3, .2));
+  if (g.scale > 4) for (let i = 0; i < 12; i++) { const a = i / 12 * TAU + .2; D.circle(c, s.x + Math.cos(a) * s.r, s.y + Math.sin(a) * s.r, .17, P.pore, INK, thin(1, .17, .3)); }
   if (S.tx) {
     const p = S.tx.t / S.tx.dur, x1 = s.x - 3, x2 = s.x + 1.5, y = s.y + 2.2, px = U.lerp(x1, x2, p);
-    c.strokeStyle = '#ffffffaa'; c.lineWidth = .12; c.beginPath(); c.moveTo(x1, y); c.lineTo(x2, y); c.stroke();
-    c.strokeStyle = '#f0a8ff'; c.lineWidth = 2 * g.px; c.beginPath(); for (let i = 0; i <= 8; i++) { const q = i / 8, xx = px - q * p * 2.5, yy = y - .3 - q * p * 1.6 + Math.sin(q * 9 + g.t * 6) * .1; i ? c.lineTo(xx, yy) : c.moveTo(xx, yy); } c.stroke();
-    D.ellipse(c, px, y, .45, .35, 0, '#ffb86b', '#7a4a00', g.px);
-    if (g.scale > 6) lbl(S.tx.it.gene, s.x, y + 1.1, { size: 10, color: '#f0a8ff', italic: true });
+    c.strokeStyle = '#fff'; c.lineWidth = minW(.14, 1.5); c.beginPath(); c.moveTo(x1, y); c.lineTo(x2, y); c.stroke();
+    c.strokeStyle = P.mrna; c.lineWidth = 2.4 * g.px; c.beginPath(); for (let i = 0; i <= 8; i++) { const q = i / 8, xx = px - q * p * 2.5, yy = y - .3 - q * p * 1.6 + Math.sin(q * 9 + g.t * 6) * .1; i ? c.lineTo(xx, yy) : c.moveTo(xx, yy); } c.stroke();
+    D.ellipse(c, px, y, .45, .35, 0, '#ffb86b', INK, thin(1.5, .35, .3));
+    if (g.scale > 6) lbl(S.tx.it.gene, s.x, y + 1.1, { size: 10, color: '#7b1fa2', italic: true });
   }
-  if (g.scale > 5) lbl('Nucleus', s.x, s.y - s.r - .8, { color: '#d5cffb' });
+  if (g.scale > 12) lbl('Nucleus', s.x, s.y - s.r - .8);
 }
-function drawAxon(c) {
-  c.lineCap = 'round';
-  /* axon hillock: a cone tapering from the soma into the axon (drawn under the soma) */
-  c.beginPath(); c.moveTo(1, 7.5); c.lineTo(10, 6.5); c.quadraticCurveTo(8.4, 11.5, 7.6, 14.2); c.lineTo(6, 14.2); c.quadraticCurveTo(4.5, 11, 1, 7.5); c.closePath();
-  c.fillStyle = C.cyt; c.fill(); c.strokeStyle = C.mem; c.lineWidth = .45; c.stroke();
-  /* bare axon (under the myelin) */
-  const lo = lowZoom();
-  if (lo > 0) { haloStroke(c, () => { poly(c, HILL); c.lineTo(BRK.x1, AY); }, 1.9, lo); haloStroke(c, () => { c.beginPath(); c.moveTo(BRK.x2, AY); c.lineTo(BX.x, AY); }, 1.4, lo); D.glow(c, BX.x, BX.y, 5, C.mem, .4 * lo); }
-  c.strokeStyle = C.mem; c.lineWidth = 1.25; poly(c, HILL); c.lineTo(BRK.x1, AY); c.stroke();
-  c.strokeStyle = C.cyt; c.lineWidth = .85; poly(c, HILL); c.lineTo(BRK.x1, AY); c.stroke();
-  c.strokeStyle = C.mem; c.lineWidth = 1.25; c.beginPath(); c.moveTo(BRK.x2, AY); c.lineTo(NODES[2] + .5, AY); c.stroke();
-  c.strokeStyle = C.cyt; c.lineWidth = .85; c.stroke();
-  c.strokeStyle = C.mem; c.lineWidth = .62; c.beginPath(); c.moveTo(NODES[2], AY); c.lineTo(BX.x - .4, AY); c.stroke();      // thin unmyelinated pre-terminal
-  c.strokeStyle = C.cyt; c.lineWidth = .3; c.stroke();
-  D.circle(c, BX.x, BX.y, BX.r, C.cyt, C.mem, .16);
+function drawAxonDetail(c) {
+  const aw = axonW(), ap = S.ap ? Math.max(0, 1 - S.ap.t / .4) : 0;
+  /* AIS: a pink stripe of densely packed Nav1.6 */
+  c.lineCap = 'round'; c.strokeStyle = ap > 0 ? P.na : '#ffb3c2'; c.lineWidth = aw * .5; c.beginPath(); c.moveTo(AIS.x1, AY); c.lineTo(AIS.x2, AY); c.stroke();
+  if (g.scale > 7) { const r = Math.max(.13, 1.3 * g.px); c.fillStyle = ap > 0 ? '#fff' : C.nav; c.beginPath(); for (let x = AIS.x1 + .3; x < AIS.x2; x += .55) for (const sg of [-1, 1]) { c.moveTo(x + r, AY + sg * aw * .36); c.arc(x, AY + sg * aw * .36, r, 0, TAU); } c.fill(); }
   /* microtubules */
-  c.strokeStyle = 'rgba(155,231,255,.35)'; c.lineWidth = .07;
-  for (const dy of [-.18, .18]) { c.beginPath(); c.moveTo(16, AY + dy); c.lineTo(BRK.x1, AY + dy); c.moveTo(BRK.x2, AY + dy); c.lineTo(BX.x - .5, AY + dy * .5); c.stroke(); }
-  /* AIS: dense Nav1.6 */
-  const ap = S.ap ? Math.max(0, 1 - S.ap.t / .4) : 0;
-  for (let x = AIS.x1 + .3; x < AIS.x2; x += .55) for (const sg of [-1, 1]) D.circle(c, x, AY + sg * .55, .14, ap > 0 ? '#ffd0dc' : C.nav);
-  if (ap > 0) { c.fillStyle = `rgba(255,107,139,${.35 * ap})`; c.fillRect(AIS.x1, AY - 1.3, AIS.x2 - AIS.x1, 2.6); }
-  /* myelin internodes */
-  for (const m of INTER) {
-    c.fillStyle = 'rgba(239,230,210,.88)'; c.beginPath(); c.roundRect(m[0], AY - .95, m[1] - m[0], 1.9, .9); c.fill();
-    c.strokeStyle = 'rgba(180,170,150,.55)'; c.lineWidth = .06;
-    for (const dy of [-.6, -.3, .3, .6]) { c.beginPath(); c.moveTo(m[0] + .8, AY + dy); c.lineTo(m[1] - .8, AY + dy); c.stroke(); }
+  if (g.scale > 9) {
+    c.strokeStyle = 'rgba(39,130,190,.45)'; c.lineWidth = 1.2 * g.px;
+    for (const dy of [-.18, .18]) { c.beginPath(); c.moveTo(16, AY + dy); c.lineTo(BRK.x1, AY + dy); c.moveTo(BRK.x2, AY + dy); c.lineTo(BX.x - .5, AY + dy * .5); c.stroke(); }
   }
-  for (const nx of NODES) { D.circle(c, nx, AY - .5, .16, C.nav); D.circle(c, nx, AY + .5, .16, C.nav); }
-  /* axon break */
-  c.strokeStyle = '#cfe0f5'; c.lineWidth = .3;
-  for (const bx of [BRK.x1 + 1, BRK.x2 - 1]) { c.beginPath(); c.moveTo(bx - .9, AY + 2.6); c.lineTo(bx + .9, AY - 2.6); c.stroke(); }
-  c.save(); c.setLineDash([.4, .6]); c.strokeStyle = 'rgba(207,224,245,.4)'; c.lineWidth = .2; c.beginPath(); c.moveTo(BRK.x1 + 1, AY); c.lineTo(BRK.x2 - 1, AY); c.stroke(); c.restore();
+  /* myelin internodes: cream sleeves with an ink rim */
+  const mh = minW(1.9, 11);
+  for (const m of INTER) {
+    c.beginPath(); c.roundRect(m[0], AY - mh / 2, m[1] - m[0], mh, mh / 2); c.fillStyle = C.myelin; c.fill(); c.strokeStyle = INK; c.lineWidth = ow(2.2); c.stroke();
+    if (mh * g.scale > 16) { c.strokeStyle = C.myelinL; c.lineWidth = 1.3 * g.px; for (const dy of [-.25, .25]) { c.beginPath(); c.moveTo(m[0] + mh * .5, AY + dy * mh); c.lineTo(m[1] - mh * .5, AY + dy * mh); c.stroke(); } }
+  }
+  for (const nx of NODES) { const r = Math.max(.16, 1.8 * g.px); D.circle(c, nx, AY - aw * .3, r, C.nav); D.circle(c, nx, AY + aw * .3, r, C.nav); }
+  /* axon break: // marks and a dotted gap */
+  const bh = minW(2.6, 11);
+  for (const bx of [BRK.x1 + 1, BRK.x2 - 1]) { c.beginPath(); c.moveTo(bx - bh * .35, AY + bh); c.lineTo(bx + bh * .35, AY - bh); c.strokeStyle = '#fff'; c.lineWidth = ow(6); c.stroke(); c.strokeStyle = INK; c.lineWidth = ow(2.5); c.stroke(); }
+  c.save(); c.setLineDash([2 * g.px, 4 * g.px]); c.strokeStyle = INK; c.lineWidth = ow(2); c.beginPath(); c.moveTo(BRK.x1 + 1.6, AY); c.lineTo(BRK.x2 - 1.6, AY); c.stroke(); c.restore();
   /* docked terminal mitochondria along the pre-terminal axon (the first one sits inside the bouton) */
-  for (let i = 1; i < S.tMito; i++) mitoC(c, mitoSlot(i) - .2, AY, 1.3, .38, 0, !S.isch);
-  /* callout from the true-size bouton to the inset */
-  c.save(); c.setLineDash([1.2, 1.2]); c.strokeStyle = 'rgba(94,234,212,.45)'; c.lineWidth = 1.2 * g.px;
-  c.beginPath(); c.moveTo(BX.x + .4, BX.y - .4); c.lineTo(IO.x0, IO.y0); c.moveTo(BX.x + .4, BX.y + .4); c.lineTo(IO.x0, IO.y0 + IO.h); c.stroke(); c.restore();
+  for (let i = 1; i < S.tMito; i++) mitoC(c, mitoSlot(i) - .2, AY, 1.3, Math.max(.38, 3 * g.px), 0, S.isch ? 'off' : true);
 }
-function drawOligo(c) {
-  const o = st.oligo; c.save(); c.globalAlpha = .75; c.strokeStyle = C.oligo; c.lineWidth = .5;
-  for (const tx of [84, 148]) { c.beginPath(); c.moveTo(o.x, o.y); c.quadraticCurveTo((o.x + tx) / 2, o.y - 6, tx, AY + .95); c.stroke(); }
-  c.beginPath(); c.moveTo(o.x, o.y); c.quadraticCurveTo(o.x + 10, o.y + 6, o.x + 22, o.y + 16); c.stroke();
-  c.beginPath(); c.moveTo(o.x, o.y); c.quadraticCurveTo(o.x - 8, o.y + 8, o.x - 20, o.y + 18); c.stroke();
-  D.circle(c, o.x, o.y, 3, '#2c2450', C.oligo, .35); D.circle(c, o.x, o.y, 1.6, '#5a4c9a');
+/* the special input spine at true size + the upstream axon contacting it + the back-propagating spike */
+function drawSpineReal(c) {
+  const hr = Math.max(.35 + .03 * (res('ampa') - 4), 3.2 * g.px);
+  c.beginPath(); c.moveTo(-20, -46.9); c.lineTo(SPR.x, SPR.y); tube(c, minW(.2, 1.6), C.cyt, ow(1.3));
+  c.beginPath(); c.moveTo(-30, -66); c.quadraticCurveTo(-22, -56, SPR.x - .2, SPR.y - .75); tube(c, minW(.25, 2), C.other, ow(1.3));
+  D.circle(c, SPR.x - .15, SPR.y - .7, Math.max(.38, 2.6 * g.px), C.other, INK, ow(1.3));
+  D.circle(c, SPR.x, SPR.y, hr, P.hi, INK, ow(1.8));
+  const pulse = (g.t * 1.4) % 1; D.circle(c, SPR.x, SPR.y, hr + (3 + pulse * 12) * g.px, null, `rgba(38,50,56,${.8 * (1 - pulse)})`, 2 * g.px);
+  if (S.bapT != null) { const q = pathAt(SPINE_PATH.slice().reverse(), S.bapT / .7); c.globalAlpha = Math.min(1, 1.6 * (1 - S.bapT / .7)); blob(c, q.x, q.y, Math.max(.9, 6 * g.px), C.na); c.globalAlpha = 1; }
+}
+/* dashed callout lines from the true-size synapses to their ×25 panels */
+function drawCallouts(c) {
+  c.save(); c.setLineDash([5 * g.px, 4 * g.px]); c.strokeStyle = INK; c.lineWidth = ow(1.6);
+  c.beginPath(); c.moveTo(SPR.x - .4, SPR.y - .4); c.lineTo(II.x0 + II.w, II.y0 + 1); c.moveTo(SPR.x - .4, SPR.y + .4); c.lineTo(II.x0 + II.w, II.y0 + II.h - 1); c.stroke();
+  c.beginPath(); c.moveTo(BX.x + .4, BX.y - .4); c.lineTo(IO.x0, IO.y0 + 1); c.moveTo(BX.x + .4, BX.y + .4); c.lineTo(IO.x0, IO.y0 + IO.h - 1); c.stroke();
   c.restore();
 }
 
-/* ---------- inset frames ---------- */
-function insetFrame(c, I, title, inner) {
-  c.save();
-  c.fillStyle = 'rgba(4,10,19,.94)'; c.strokeStyle = 'rgba(94,234,212,.7)'; c.lineWidth = 1.6 * g.px;
-  c.beginPath(); c.roundRect(I.x0, I.y0, I.w, I.h, 1.5); c.fill(); c.stroke();
-  c.beginPath(); c.roundRect(I.x0, I.y0, I.w, I.h, 1.5); c.clip();
+/* ---------- inset panels: white card, ink border, hard shadow, own scale bar ---------- */
+function insetFrame(c, I, inner) {
+  const rad = Math.min(I.w * .06, 16 * g.px), pad = 5 * g.px;
+  c.fillStyle = INK; c.beginPath(); c.roundRect(I.x0, I.y0 + 5 * g.px, I.w, I.h, rad); c.fill();
+  c.fillStyle = '#fff'; c.strokeStyle = INK; c.lineWidth = ow(3); c.beginPath(); c.roundRect(I.x0, I.y0, I.w, I.h, rad); c.fill(); c.stroke();
+  c.save(); c.beginPath(); c.roundRect(I.x0 + pad, I.y0 + pad, I.w - pad * 2, I.h - pad * 2, rad * .6); c.fillStyle = C.inset; c.fill(); c.clip();
   inner();
   c.restore();
-  insetTitle(I, title);
-  const sx = I.x0 + 3, sy = I.y0 + I.h - 3, L = .2 * MAG;   // 200 nm inside the inset
-  c.strokeStyle = '#ffffffcc'; c.lineWidth = 2 * g.px; c.beginPath(); c.moveTo(sx, sy - 1); c.lineTo(sx, sy); c.lineTo(sx + L, sy); c.lineTo(sx + L, sy - 1); c.stroke();
-  lbl('200 nm (inset)', sx + L + 1, sy - .4, { align: 'left', size: 10, color: '#ffffffcc' });
+  c.strokeStyle = INK; c.lineWidth = ow(1.5); c.beginPath(); c.roundRect(I.x0 + pad, I.y0 + pad, I.w - pad * 2, I.h - pad * 2, rad * .6); c.stroke();
+  const sx = I.x0 + pad + 2.5, sy = I.y0 + I.h - pad - 2.5, L = .2 * MAG, tk = 6 * g.px;   // 200 nm inside the inset
+  c.beginPath(); c.moveTo(sx, sy - tk); c.lineTo(sx, sy); c.lineTo(sx + L, sy); c.lineTo(sx + L, sy - tk);
+  c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = '#fff'; c.lineWidth = ow(7); c.stroke(); c.strokeStyle = INK; c.lineWidth = ow(3); c.stroke();
+  lbl('200 nm', sx + L + 8 * g.px, sy - 2 * g.px, { align: 'left', size: 10.5, bold: true });
 }
-/* inset caption: above the frame, but pushed inside it (and kept on screen) when the frame's top is hidden under the scope / top edge */
-function insetTitle(I, title) {
-  const [x0, y0] = g.w2s(I.x0, I.y0), [x1, y1] = g.w2s(I.x0 + I.w, I.y0 + I.h), M = margins();
-  if (x1 < 0 || x0 > g.W || y1 < M.t + 20 || y0 > g.H) return;
-  if (x1 - x0 < 110) return;                       // too small to caption (zoomed-out map)
-  const tw = title.length * 6.6, sy = Math.min(Math.max(y0 - 8, M.t + 6), y1 - 20), sx = Math.max(8, Math.min(x0 + 4, g.W - 8 - tw));
-  const w = g.s2w(sx, sy); g.label(title, w[0], w[1], { align: 'left', size: 11.5, color: '#5eead4', bold: true });
+/* the panel's caption tab, in screen space: straddles the top edge; slides inside (and right of the scope) when the edge is under the HUD */
+function insetTab(c, I, title) {
+  const [x0, y0] = g.w2s(I.x0, I.y0), [x1, y1] = g.w2s(I.x0 + I.w, I.y0 + I.h);
+  if (x1 < 0 || x0 > g.W || y1 < 0 || y0 > g.H || x1 - x0 < 150) return;
+  c.font = '900 12px ' + CG.FONT; const tw = c.measureText(title).width + 22, th = 24;
+  let tx = U.clamp(x0 + 14, 8, Math.min(x1 - tw - 10, g.W - tw - 8)), ty = y0 - th / 2;
+  const lim = phone() ? margins().t - 8 : topFree(false);
+  if (ty < lim) ty = Math.min(lim, y1 - th - 30);
+  for (const r of uiRects()) if (tx < r[0] + r[2] + 6 && tx + tw > r[0] - 6 && ty < r[1] + r[3] + 6 && ty + th > r[1] - 6) tx = Math.min(r[0] + r[2] + 10, x1 - tw - 10);
+  if (tx + tw > x1 - 4 || tx < x0 - 40) return;
+  D.card(c, tx, ty, tw, th, 12, P.hi);
+  c.fillStyle = INK; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(title, tx + 11, ty + th / 2 + .5);
 }
 function drawInsetIn(c) {
-  insetFrame(c, II, phone() ? 'Input synapse (spine) · ×25' : 'Input synapse on a dendritic spine · ×25', () => {
-    const top = spineTop(), r = spineR(), cy = top + r, x = -72;
-    /* dendritic shaft (bottom) */
-    c.fillStyle = C.cyt; c.fillRect(II.x0, -33, II.w, 6); c.strokeStyle = C.mem; c.lineWidth = .45; c.beginPath(); c.moveTo(II.x0, -33); c.lineTo(II.x0 + II.w, -33); c.stroke();
+  insetFrame(c, II, () => {
+    const top = spineTop(), r = spineR(), cy = top + r, x = -72, o = ow(2.6);
     /* astrocyte process with EAAT2 */
-    D.ellipse(c, -93, -71, 14, 5.5, .32, 'rgba(245,158,200,.42)', C.astro, .3);
-    for (let i = 0; i < 5; i++) D.circle(c, -86.5 + i * 1.1, -68.6 + i * .25, .3, '#ffd1e8');
-    D.ellipse(c, -51, -71, 10, 4.5, -.3, 'rgba(245,158,200,.3)', C.astro, .25);
-    /* upstream (presynaptic) bouton */
-    c.strokeStyle = C.other; c.lineWidth = 5; c.beginPath(); c.moveTo(-80, II.y0 - 2); c.quadraticCurveTo(-77, -88, PRE.x - 3, PRE.y - 6); c.stroke();
-    D.circle(c, PRE.x, PRE.y, PRE.r, '#2a2440', C.other, .45);
-    for (const p of S.prePool) D.vesicle(c, p[0], p[1], .5, 'rgba(201,182,255,.8)', C.glu);
-    for (let i = 0; i < 3; i++) D.vesicle(c, x - 2 + i * 2, PRE.y + PRE.r - .6, .5, C.other, C.glu);
+    D.ellipse(c, -93, -71, 14, 5.5, .32, C.astroL, INK, o);
+    for (let i = 0; i < 5; i++) D.circle(c, -86.5 + i * 1.1, -68.6 + i * .25, .32, '#ff5fa8', INK, thin(1.2, .32, .3));
+    D.ellipse(c, -51, -71, 10, 4.5, -.3, C.astroL, INK, o);
+    /* upstream (presynaptic) bouton of another neuron: lavender */
+    for (const ink of [1, 0]) {
+      c.beginPath(); c.moveTo(-80, II.y0 - 2); c.quadraticCurveTo(-77, -88, PRE.x - 3, PRE.y - 6); c.lineCap = 'round'; c.strokeStyle = ink ? INK : C.otherL; c.lineWidth = 5 + (ink ? 2 * o : 0); c.stroke();
+      D.circle(c, PRE.x, PRE.y, PRE.r + (ink ? o : 0), ink ? INK : C.otherL);
+    }
+    for (const p of S.prePool) ves(c, p[0], p[1], .5, C.glu);
+    for (let i = 0; i < 3; i++) ves(c, x - 2 + i * 2, PRE.y + PRE.r - .6, .5, C.glu);
     /* glutamate in the cleft */
     const n = S.inQ.length * 5 + S.exGlu * 4;
-    for (let i = 0; i < n; i++) D.circle(c, x + Math.sin(i * 7.3 + g.t * 2) * (5 + (i > S.inQ.length * 5 ? 6 : 0)), top - .25 + Math.sin(i * 3.1 + g.t * 3) * .2, .28, C.glu);
-    /* spine neck + head */
-    c.fillStyle = C.cyt; c.strokeStyle = C.mem; c.lineWidth = .45;
-    c.fillRect(x - 1.8, cy, 3.6, -33 - cy + .3); c.beginPath(); c.moveTo(x - 1.8, cy + r * .8); c.lineTo(x - 1.8, -33); c.moveTo(x + 1.8, cy + r * .8); c.lineTo(x + 1.8, -33); c.stroke();
-    D.circle(c, x, cy, r, C.cyt, C.mem, .45);
-    if (S.spCa > 3) D.glow(c, x, cy, r * .95, C.ca, Math.min(.6, S.spCa / 90));
-    if (S.caLoad > 3) D.glow(c, x, cy, r, '#ff5050', Math.min(.7, S.caLoad / 110));
+    for (let i = 0; i < n; i++) D.circle(c, x + Math.sin(i * 7.3 + g.t * 2) * (5 + (i > S.inQ.length * 5 ? 6 : 0)), top - .25 + Math.sin(i * 3.1 + g.t * 3) * .2, .3, C.glu, INK, thin(1, .3, .3));
+    /* dendritic shaft + spine neck + head: one silhouette */
+    for (const ink of [1, 0]) {
+      c.fillStyle = c.strokeStyle = ink ? INK : C.cyt; c.lineWidth = 2 * o;
+      c.beginPath(); c.rect(II.x0 - 2, -33, II.w + 4, 8); c.rect(x - 1.8, cy, 3.6, -33 - cy + .3); if (ink) c.stroke(); c.fill();
+      c.beginPath(); c.arc(x, cy, r, 0, TAU); if (ink) c.stroke(); c.fill();
+    }
+    if (S.spCa > 3) D.circle(c, x, cy, r, `rgba(39,182,230,${Math.min(.28, S.spCa / 150)})`);
+    if (S.caLoad > 3) D.circle(c, x, cy, r, `rgba(229,72,77,${Math.min(.5, S.caLoad / 140)})`);
     /* PSD band */
-    c.strokeStyle = '#3d6894'; c.lineWidth = .9; c.beginPath(); c.arc(x, cy, r - .5, -Math.PI / 2 - .55, -Math.PI / 2 + .55); c.stroke();
+    c.strokeStyle = C.psd; c.lineWidth = .9; c.lineCap = 'round'; c.beginPath(); c.arc(x, cy, r - .55, -Math.PI / 2 - .55, -Math.PI / 2 + .55); c.stroke();
     /* receptors: AMPA (amber) around 2 NMDA (blue, with Mg²⁺ plug) */
     const na = Math.round(res('ampa')), tot = na + 2, span = 1.05, open = g.t - S.lastIn < .5, mgOff = g.t - S.mgOut < 1.2;
     for (let i = 0; i < tot; i++) {
       const a = -Math.PI / 2 - span + (i + .5) / tot * span * 2, rx = x + Math.cos(a) * r, ry = cy + Math.sin(a) * r;
       const mid = Math.floor(tot / 2), isN = i === mid - 1 || i === mid;
-      glyphRcp(c, rx, ry, a, 1.6, isN ? '#7aa7ff' : '#ffb347', isN ? mgOff : open);
-      if (isN && !mgOff) D.circle(c, rx + Math.cos(a) * .25, ry + Math.sin(a) * .25, .3, C.mg);
+      glyphRcp(c, rx, ry, a, 1.6, isN ? '#5b8def' : '#ffb020', isN ? mgOff : open);
+      if (isN && !mgOff) D.circle(c, rx + Math.cos(a) * .25, ry + Math.sin(a) * .25, .3, C.mg, INK, thin(1.2, .3, .3));
     }
     /* CaMKII dodecamer: two stacked hexameric rings (top view) */
     const kx = st.camk.x, ky = st.camk.y, act = Math.floor(S.camk);
-    D.circle(c, kx, ky, .7, '#5a4c2a');
+    D.circle(c, kx, ky, .7, '#c9bde6', INK, thin(1.5, .7, .2));
     for (let i = 0; i < 12; i++) {
       const ring = i < 6 ? 0 : 1, a = (i % 6) / 6 * TAU + ring * TAU / 12 + g.t * .2, rr = ring ? 1.55 : 1.75, on = i < act;
-      D.circle(c, kx + Math.cos(a) * rr, ky + Math.sin(a) * rr, .42, on ? C.camk : '#6b5e8f', 'rgba(0,0,0,.4)', g.px);
-      if (on) D.circle(c, kx + Math.cos(a) * (rr + .45), ky + Math.sin(a) * (rr + .45), .14, '#fff3a0');
+      D.circle(c, kx + Math.cos(a) * rr, ky + Math.sin(a) * rr, .42, on ? C.camk : '#e6e0f5', INK, thin(1.3, .42, .2));
+      if (on) D.circle(c, kx + Math.cos(a) * (rr + .45), ky + Math.sin(a) * (rr + .45), .15, '#ff7a59');
     }
     /* late LTP: Ca²⁺-driven signal to the nucleus */
     if (S.ltpOn && res('ampa') >= 8 && !S.consol) {
       const bx = -99, by = -49, bw = 16, f = S.nucTx ? 1 : S.nucSig / 100;
-      c.fillStyle = 'rgba(240,168,255,.15)'; c.beginPath(); c.roundRect(bx, by, bw, 1.4, .7); c.fill();
-      c.fillStyle = '#f0a8ff'; c.beginPath(); c.roundRect(bx, by, Math.max(.2, bw * f), 1.4, .7); c.fill();
+      c.beginPath(); c.roundRect(bx, by, bw, 1.4, .7); c.fillStyle = '#f6e6ff'; c.fill(); c.strokeStyle = INK; c.lineWidth = ow(1.5); c.stroke();
+      c.fillStyle = P.mrna; c.beginPath(); c.roundRect(bx, by, Math.max(.2, bw * f), 1.4, .7); c.fill();
     }
     /* recycling endosome with reserve receptors */
     const ex = -68.6, ey = cy + r * .55;
-    D.circle(c, ex, ey, 2, 'rgba(255,209,102,.12)', '#ffd166', .2);
-    for (let i = 0; i < Math.min(8, S.reserve); i++) { const a = i / Math.max(1, Math.min(8, S.reserve)) * TAU; D.circle(c, ex + Math.cos(a) * 1.3, ey + Math.sin(a) * 1.3, .32, '#ffd166'); }
+    D.circle(c, ex, ey, 2, '#fff6d6', INK, ow(2));
+    for (let i = 0; i < Math.min(8, S.reserve); i++) { const a = i / Math.max(1, Math.min(8, S.reserve)) * TAU; D.circle(c, ex + Math.cos(a) * 1.3, ey + Math.sin(a) * 1.3, .32, '#ffb020', INK, thin(1.2, .32, .3)); }
     if (g.scale > 4.2) {
-      lbl('PSD: AMPA · NMDA', x + r + 1, top + 2.5, { size: 10, color: '#ffcf8a', align: 'left' });
-      lbl('CaMKII', kx - 2.5, ky + .4, { size: 10, color: C.camk, align: 'right' });
-      lbl('reserve AMPARs', ex + 2.6, ey + .4, { size: 10, color: '#ffd166', align: 'left' });
-      lbl('astrocyte (EAAT2)', -96, -75.5, { size: 10, color: '#ffc6e2' });
-      if (!phone()) lbl('(another neuron)', PRE.x + 12, PRE.y - 7 + 13 / g.scale, { size: 9.5, color: C.other, align: 'left' });
-      lbl('presynaptic bouton', PRE.x + 12, PRE.y - (phone() ? 2 : 7), { size: 10, color: C.other, align: 'left' });
-      lbl('dendrite', II.x0 + II.w - 2, -29.5, { size: 10, color: C.mem, align: 'right' });
-      lbl('spine', x + 3, cy + r + 4, { size: 10, color: C.mem, align: 'left' });
-      if (S.ltpOn && res('ampa') >= 8 && !S.consol) lbl('signal → nucleus (CREB)', -99, -50.2, { size: 10.5, color: '#f0a8ff', align: 'left', bold: true });
-      if (S.exc) lbl('Ca²⁺ load ' + Math.round(S.caLoad) + ' %', x, cy + 2, { size: 11, color: '#ff8f8f', bold: true });
+      lbl('PSD: AMPA · NMDA', x + r * .8 + 1, cy - r * .3, { size: 10, align: 'left' });
+      lbl('reserve AMPARs', ex + 2.6, ey + .4, { size: 10, align: 'left' });
+      lbl('astrocyte (EAAT2)', -96, -75.5, { size: 10, color: '#b0186a' });
+      lbl('presynaptic bouton', PRE.x + 12, PRE.y - (phone() ? 2 : 7), { size: 10, color: '#5b3fc4', align: 'left' });
+      if (!phone()) lbl('(another neuron)', PRE.x + 12, PRE.y - 7 + 13 / g.scale, { size: 9.5, color: '#5b3fc4', align: 'left' });
+      lbl('dendrite', II.x0 + II.w - 4, -29.5, { size: 10, align: 'right' });
+      if (S.ltpOn && res('ampa') >= 8 && !S.consol) lbl('signal → nucleus (CREB)', -99, -50.2, { size: 10.5, color: '#7b1fa2', align: 'left', bold: true });
+      if (S.exc) lbl('Ca²⁺ load ' + Math.round(S.caLoad) + ' %', x, cy + 2, { size: 11, color: P.bad, bold: true });
     }
   });
 }
 function drawInsetOut(c) {
-  insetFrame(c, IO, phone() ? 'Output synapse · ×25' : 'Output synapse: your bouton → next neuron · ×25', () => {
-    /* pre-terminal axon entering from the left */
-    c.fillStyle = C.cyt; c.fillRect(IO.x0 - 1, BTN.y - 3, BTN.x - IO.x0, 6); c.strokeStyle = C.mem; c.lineWidth = .45;
-    c.beginPath(); c.moveTo(IO.x0, BTN.y - 3); c.lineTo(BTN.x - 8, BTN.y - 3); c.moveTo(IO.x0, BTN.y + 3); c.lineTo(BTN.x - 8, BTN.y + 3); c.stroke();
-    D.circle(c, BTN.x, BTN.y, BTN.r, C.cyt, C.mem, .45);
-    if (S.apWait.length) D.glow(c, BTN.x, BTN.y, BTN.r, C.na, .3);
+  insetFrame(c, IO, () => {
+    const o = ow(2.6);
+    /* pre-terminal axon entering from the left + the bouton: one silhouette */
+    for (const ink of [1, 0]) {
+      c.fillStyle = c.strokeStyle = ink ? INK : C.cyt; c.lineWidth = 2 * o;
+      c.beginPath(); c.rect(IO.x0 - 2, BTN.y - 3, BTN.x - IO.x0, 6); if (ink) c.stroke(); c.fill();
+      c.beginPath(); c.arc(BTN.x, BTN.y, BTN.r, 0, TAU); if (ink) c.stroke(); c.fill();
+    }
+    if (S.apWait.length) D.circle(c, BTN.x, BTN.y, BTN.r, `rgba(255,93,115,${.18 + .12 * Math.sin(g.t * 8)})`);
     /* mitochondrion inside the bouton */
-    mitoC(c, BTN.x - 3, BTN.y + 7, 7, 3.4, .1, !S.isch);
+    mitoC(c, BTN.x - 3, BTN.y + 7, 7, 3.4, .1, S.isch ? 'off' : true);
     /* reserve pool */
-    for (const p of S.pool) D.vesicle(c, p[0], p[1], .5, 'rgba(242,213,138,.75)', C.glu);
+    for (const p of S.pool) ves(c, p[0], p[1], .5, C.glu);
     /* empty vesicles waiting for VGLUT1 */
-    for (let i = 0; i < Math.min(6, S.empty); i++) D.vesicle(c, 244 + i * 1.3, 11 + (i % 2) * 1.1, .5, '#9fb7d6');
+    for (let i = 0; i < Math.min(6, S.empty); i++) ves(c, 244 + i * 1.3, 11 + (i % 2) * 1.1, .5, null, '#78909c');
     /* clathrin-coated pits (spent membrane) at the periactive zone */
     for (let i = 0; i < Math.min(3, S.spent); i++) {
       const a = -Math.PI / 2 + .35 + i * .28, px = BTN.x + Math.cos(a) * BTN.r, py = BTN.y + Math.sin(a) * BTN.r;
-      D.circle(c, px - Math.cos(a) * .6, py - Math.sin(a) * .6, .65, null, '#c4b5fd', .22);
+      D.circle(c, px - Math.cos(a) * .6, py - Math.sin(a) * .6, .65, '#ece5ff', '#7a5cf0', thin(2, .65, .3));
     }
-    if (st.endo.jobs.length) { const a = -Math.PI / 2 + .35, px = BTN.x + Math.cos(a) * (BTN.r - 1.4), py = BTN.y + Math.sin(a) * (BTN.r - 1.4); D.circle(c, px, py, .55, 'rgba(196,181,253,.25)', '#c4b5fd', .2); c.strokeStyle = '#ff9d5c'; c.lineWidth = .2; c.beginPath(); c.moveTo(px - .4, py - .7); c.lineTo(px + .4, py - .9); c.stroke(); }
+    if (st.endo.jobs.length) { const a = -Math.PI / 2 + .35, px = BTN.x + Math.cos(a) * (BTN.r - 1.4), py = BTN.y + Math.sin(a) * (BTN.r - 1.4); D.circle(c, px, py, .55, '#ece5ff', '#7a5cf0', thin(2, .55, .3)); c.strokeStyle = '#ff9f43'; c.lineWidth = .22; c.beginPath(); c.moveTo(px - .4, py - .7); c.lineTo(px + .4, py - .9); c.stroke(); }
     /* active zone: dense projection, Cav2.1, docked RRP */
-    c.fillStyle = 'rgba(160,190,230,.25)'; c.fillRect(BTN.x + BTN.r - 1.2, BTN.y - 4.2, .9, 8.4);
+    c.fillStyle = '#dfe6ff'; c.fillRect(BTN.x + BTN.r - 1.2, BTN.y - 4.2, .9, 8.4);
     const rrp = Math.floor(res('rrp'));
     for (let i = 0; i < 6; i++) {
       const vy = BTN.y + (i - 2.5) * 1.25;
-      if (i < rrp) D.vesicle(c, BTN.x + BTN.r - .55, vy, .5, '#f2d58a', C.glu);
+      if (i < rrp) ves(c, BTN.x + BTN.r - .55, vy, .5, C.glu);
       glyphRcp(c, BTN.x + BTN.r - .05, vy + .62, 0, .9, C.ca, S.apWait.length > 0);
     }
     /* cleft glutamate */
-    for (let i = 0; i < S.cleft * 4; i++) D.circle(c, BTN.x + BTN.r + .25 + Math.sin(i * 5.1 + g.t * 3) * .15, BTN.y + Math.sin(i * 2.3 + g.t * 1.3) * (4 + S.cleft * .5), .25, C.glu);
+    for (let i = 0; i < S.cleft * 4; i++) D.circle(c, BTN.x + BTN.r + .25 + Math.sin(i * 5.1 + g.t * 3) * .15, BTN.y + Math.sin(i * 2.3 + g.t * 1.3) * (4 + S.cleft * .5), .27, C.glu, INK, thin(1, .27, .3));
     /* astrocyte processes */
-    D.ellipse(c, st.astro.x, st.astro.y, 7, 4.2, .1, 'rgba(245,158,200,.42)', C.astro, .3);
-    D.ellipse(c, 267, 36.5, 6.5, 4, -.1, 'rgba(245,158,200,.32)', C.astro, .25);
-    /* downstream spine */
-    c.fillStyle = '#1e2a4a'; c.fillRect(POST.x + 7, POST.y - 1.8, 30, 3.6);
-    D.circle(c, POST.x, POST.y, POST.r, '#1e2a4a', C.other, .45);
-    c.fillStyle = '#1e2a4a'; c.fillRect(291, IO.y0, 8, IO.h); c.strokeStyle = C.other; c.beginPath(); c.moveTo(291, IO.y0); c.lineTo(291, IO.y0 + IO.h); c.stroke();
-    c.strokeStyle = '#3d6894'; c.lineWidth = .9; c.beginPath(); c.arc(POST.x, POST.y, POST.r - .5, Math.PI - .5, Math.PI + .5); c.stroke();
+    D.ellipse(c, st.astro.x, st.astro.y, 7, 4.2, .1, C.astroL, INK, o);
+    D.ellipse(c, 267, 36.5, 6.5, 4, -.1, C.astroL, INK, o);
+    /* downstream spine (the next neuron: lavender) */
+    for (const ink of [1, 0]) {
+      c.fillStyle = c.strokeStyle = ink ? INK : C.otherL; c.lineWidth = 2 * o;
+      c.beginPath(); c.rect(POST.x + 7, POST.y - 1.8, 18, 3.6); c.rect(291, IO.y0 - 2, 10, IO.h + 4); if (ink) c.stroke(); c.fill();
+      c.beginPath(); c.arc(POST.x, POST.y, POST.r, 0, TAU); if (ink) c.stroke(); c.fill();
+    }
+    c.strokeStyle = C.psd; c.lineWidth = .9; c.lineCap = 'round'; c.beginPath(); c.arc(POST.x, POST.y, POST.r - .55, Math.PI - .5, Math.PI + .5); c.stroke();
     const fl = g.t - S.postFlash < .5;
-    for (let i = 0; i < 6; i++) { const a = Math.PI - .45 + i * .18; glyphRcp(c, POST.x + Math.cos(a) * POST.r, POST.y + Math.sin(a) * POST.r, a, 1.4, '#ffb347', fl); }
-    if (fl) D.glow(c, POST.x, POST.y, POST.r, C.na, .4);
+    if (fl) D.circle(c, POST.x, POST.y, POST.r, 'rgba(255,93,115,.3)');
+    for (let i = 0; i < 6; i++) { const a = Math.PI - .45 + i * .18; glyphRcp(c, POST.x + Math.cos(a) * POST.r, POST.y + Math.sin(a) * POST.r, a, 1.4, '#ffb020', fl); }
     if (g.scale > 4.2) {
-      lbl('your bouton · ' + Math.floor(res('rrp')) + '/' + g.res.cap('rrp') + ' vesicles ready', BTN.x + 3, BTN.y - BTN.r - 1.2, { size: 10.5, color: '#cfe6ff', bold: true, align: 'right' });
-      lbl('cleft 20 nm', BTN.x + BTN.r + .3, BTN.y + 10.5, { size: 10, color: C.glu });
-      lbl('astrocyte', 267, 41.8, { size: 10, color: '#ffc6e2' });
+      lbl('your bouton · ' + Math.floor(res('rrp')) + '/' + g.res.cap('rrp') + ' ready', BTN.x + 3, BTN.y - BTN.r - 1.2, { size: 10.5, bold: true, align: 'right' });
+      lbl('cleft 20 nm', BTN.x + BTN.r + .3, BTN.y + 10.5, { size: 10 });
     }
   });
 }
 function drawLabels() {
   if (!g.showLabels) return;
-  const sc = g.scale, P = phone(), L = (t, x, y, o) => lbl(t, x, y, o);
-  L('Soma ~25 µm', 0, -20.5, { color: '#cfe8ff', size: 11, bold: true, alpha: sc < 5 ? 1 : .6 });
-  if (sc > 1.5) {
-    if (P) { L('apical dendrite ↑', 2, -98.5, { align: 'left', size: 10, color: '#9fc3e6' }); L('(continues ~0.3 mm toward the brain surface)', 2, -98.5 + 14 / sc, { align: 'left', size: 9.5, color: '#9fc3e6aa' }); }
-    else L('apical dendrite → continues ~0.3 mm toward the brain surface', 2, -98.5, { align: 'left', size: 10, color: '#9fc3e6' });
-    if (sc > 2.5) L('basal dendrites (drawn shortened)', -14, 70, { align: 'center', size: 10, color: '#9fc3e6' });
+  const sc = g.scale, Ph = phone(), L = (t, x, y, o) => lbl(t, x, y, o);
+  L('Soma ~25 µm', 2.6, -19, { size: 11.5, bold: true, align: 'left' });
+  if (sc > 4) {
+    if (Ph) { L('apical dendrite ↑', 2, -98.5, { align: 'left', size: 10 }); L('(continues ~0.3 mm toward the brain surface)', 2, -98.5 + 14 / sc, { align: 'left', size: 9.5, alpha: .75 }); }
+    else L('apical dendrite → continues ~0.3 mm toward the brain surface', 2, -98.5, { align: 'left', size: 10 });
   }
-  L('myelin', 84, AY - 2.4, { size: 10, color: '#efe6d2', alpha: sc > 2.6 ? 1 : .75 });
-  L('≈ 1 cm of axon not shown', (BRK.x1 + BRK.x2) / 2, AY - 2.6 - (sc > 2.6 ? 20 : 9) / sc, { size: 10.5, color: '#ffffffd8', bold: true });
-  if (sc > 2.6) L('(>100 more internodes)', (BRK.x1 + BRK.x2) / 2, AY - 2.6 - 7 / sc, { size: 9.5, color: '#cfe0f5b0' });
+  if (sc > 5) L('basal dendrites (drawn shortened)', -14, 70, { size: 10 });
+  const mh = minW(1.9, 11), bh = minW(2.6, 11);
+  if (sc > 4) L('myelin', 84, AY - mh / 2 - 9 / sc, { size: 10.5 });
+  L('≈ 1 cm of axon not shown', (BRK.x1 + BRK.x2) / 2, AY - bh - (sc > 4 ? 22 : 9) / sc, { size: 11, bold: true });
+  if (sc > 4) L('(>100 more internodes)', (BRK.x1 + BRK.x2) / 2, AY - bh - 8 / sc, { size: 9.5, alpha: .8 });
   const hid = S.ship.filter(s => s.active && s.p >= .16 && s.p < .86);
-  hid.forEach((s, i) => L('⇢ ' + (s.kind === 'mito' ? 'mitochondrion' : s.it.gene.split(' ')[0]) + ' ' + Math.round(s.p * 100) + ' %' + (s.kind === 'slow' ? ' (slow)' : ''), (BRK.x1 + BRK.x2) / 2, AY + 2.6 + (12 + 13 * i) / sc, { size: 10, color: s.kind === 'mito' ? '#ff9d5c' : (s.it.col || '#fff') }));
+  hid.forEach((s, i) => L('⇢ ' + (s.kind === 'mito' ? 'mitochondrion' : s.it.gene.split(' ')[0]) + ' ' + Math.round(s.p * 100) + ' %' + (s.kind === 'slow' ? ' (slow)' : ''), (BRK.x1 + BRK.x2) / 2, AY + bh + (12 + 14 * i) / sc, { size: 10.5, bold: true, color: s.kind === 'mito' ? '#d84315' : '#1f5fbf' }));
   const wait = S.ship.filter(s => !s.active).length;
-  if (wait) L(wait + ' cargo waiting for a kinesin', 12, 25, { size: 10, color: '#9be7ff', align: 'left' });
-  if (sc > 2.6) L('microtubules: kinesin → terminal · dynein → soma', 150, AY + 3.4, { size: 10, color: '#9be7ff', alpha: .9 });
-  if (sc > 2.5) L('basket-cell axon (GABA)', -30, 66, { size: 10, color: C.gaba, alpha: .9 });
-  if (S.isch) L('⚠ low O₂ / glucose', -43.4, 4 + 15 / sc, { size: 11, color: '#ff8f8f', bold: true, align: 'left' });
-  if (sc > 3.2) L('input spine (real size)', SPR.x + 1.5, SPR.y - 1.5, { size: 10, color: '#ffd166', align: 'left' });
+  if (wait) L(wait + ' cargo waiting for a kinesin', 12, 25, { size: 10, align: 'left', color: '#1f5fbf' });
+  if (sc > 5) L('microtubules: kinesin → terminal · dynein → soma', 150, AY + mh / 2 + 22 / sc, { size: 10, alpha: .85 });
+  if (sc > 4) L('basket-cell axon (GABA)', -30, 66, { size: 10, color: '#1f5fbf' });
+  if (S.isch) L('⚠ low O₂ / glucose', -43.4, 4 + 15 / sc, { size: 11.5, color: P.bad, bold: true, align: 'left' });
+  if (sc > 3.2) L('input spine (real size)', SPR.x + 1.5, SPR.y - 1.5 - 6 / sc, { size: 10, align: 'left' });
 }
 
 /* ---------- AP propagation, transport and the oscilloscope ---------- */
 function drawSpikes(c) {
+  const R = Math.max(1, 7 * g.px);
   for (const sp of S.spikes) {
     const t = sp.t;
-    if (t < EV[0].t) { const x = U.lerp(AIS.x1, AIS.x2 + 1, t / EV[0].t); D.glow(c, x, AY, 4.5, C.na, .85); D.circle(c, x, AY, .5, '#ffe4ec'); continue; }
+    if (t < EV[0].t) { blob(c, U.lerp(AIS.x1, AIS.x2 + 1, t / EV[0].t), AY, R * 1.15, C.na); continue; }
     let i = 0; while (i + 1 < EV.length && t >= EV[i + 1].t) i++;
     const e = EV[i], n = EV[i + 1];
     if (e.hide) continue;
-    if (e.x >= 206) { const q = (t - e.t) / (n.t - e.t); const x = U.lerp(e.x, n.x, q); D.glow(c, x, AY, 3, C.na, .8); continue; }
-    const q = (t - e.t) / (n.t - e.t), fade = 1 - q;
-    D.glow(c, e.x, AY, 4 + 2 * fade, C.na, .3 + .6 * fade); D.circle(c, e.x, AY, .5, '#ffe4ec');
+    const q = (t - e.t) / (n.t - e.t);
+    if (e.x >= 206) { blob(c, U.lerp(e.x, n.x, q), AY, R * .9, C.na); continue; }
+    const fade = 1 - q;
     /* local current flowing inside the myelinated stretch to the next node */
-    c.save(); c.setLineDash([.6, .6]); c.lineDashOffset = -g.t * 6; c.strokeStyle = `rgba(255,140,170,${.7 * fade + .2})`; c.lineWidth = .25;
+    c.save(); c.setLineDash([4 * g.px, 4 * g.px]); c.lineDashOffset = -g.t * 30 * g.px; c.strokeStyle = C.na; c.globalAlpha = .5 + .5 * fade; c.lineWidth = minW(.25, 3);
     c.beginPath(); c.moveTo(e.x, AY); c.lineTo(U.lerp(e.x, n.hide ? BRK.x1 : n.x, Math.min(1, q * 1.6)), AY); c.stroke(); c.restore();
+    blob(c, e.x, AY, R * (.8 + .5 * fade), C.na);
   }
 }
 function drawCargo(c) {
@@ -1243,60 +1312,74 @@ function drawCargo(c) {
     const p = shipPos(s); if (!p) continue;
     const cargo = s.kind === 'mito' ? (cc, x, y) => mitoC(cc, x, y - .2, 1.6, .5, 0, true)
       : s.kind === 'slow' ? (cc, x, y) => D.protein(cc, x, y, .45, s.it.col, 3)
-      : (cc, x, y) => D.vesicle(cc, x, y, .5, '#f2d58a', s.it.col);
+      : (cc, x, y) => ves(cc, x, y, .5, s.it.col);
     kinesin(c, p.x, p.y + .1, s.ph, cargo);
   }
 }
+/* is the station the player must tap right now under this screen rect? then the panel steps back (fades) */
+function targetUnder(x, y, w, h) {
+  const t = g.hintTarget && g.stById[g.hintTarget]; if (!t || t.hidden) return false;
+  const [sx, sy] = g.w2s(t.x, t.y), rr = Math.max(t.r * g.scale, 16) + 10;
+  return sx + rr > x && sx - rr < x + w && sy + rr > y && sy - rr < y + h;
+}
 function drawScope(c) {
-  const B = scopeBox(), mini = B.mini, x0 = B.x, y0 = B.y, w = B.w, h = B.h;
-  const px0 = x0 + (mini ? 26 : 36), px1 = x0 + w - (mini ? 8 : 10), py0 = y0 + (mini ? 22 : 24), py1 = y0 + h - (mini ? 10 : 22);
+  const B = scopeBox(), mini = B.mini, x0 = B.x, y0 = B.y, w = B.w, h = B.h, F = CG.FONT;
+  c.save();
+  if (targetUnder(x0, y0, w, h + (mini ? 0 : 40))) c.globalAlpha = .28;
+  D.card(c, x0, y0, w, h, 14);
+  const px0 = x0 + (mini ? 30 : 36), px1 = x0 + w - 10, py0 = y0 + (mini ? 27 : 30), py1 = y0 + h - (mini ? 9 : 24);
   const vy = v => U.lerp(py1, py0, (U.clamp(v, -88, 42) + 88) / 130);
-  c.fillStyle = 'rgba(4,10,19,.86)'; c.strokeStyle = 'rgba(94,234,212,.42)'; c.lineWidth = 1;
-  c.beginPath(); c.roundRect(x0, y0, w, h, 10); c.fill(); c.stroke();
-  c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillStyle = '#5eead4';
-  c.font = '700 ' + (mini ? 10.5 : 11) + 'px system-ui';
-  c.fillText(mini ? 'Vm (soma)' : 'Membrane potential (soma / AIS)', x0 + 10, y0 + 12);
+  c.fillStyle = '#f1f5f8'; c.beginPath(); c.roundRect(px0 - 3, py0 - 4, px1 - px0 + 6, py1 - py0 + 8, 6); c.fill();
+  c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillStyle = INK; c.font = '900 ' + (mini ? 11 : 12) + 'px ' + F;
+  c.fillText(mini ? 'Vm (soma)' : 'Membrane potential', x0 + 12, y0 + 15);
   const hot = S.v >= thr() || S.ap;
-  c.font = '800 ' + (mini ? 12 : 12.5) + 'px system-ui'; c.textAlign = 'right'; c.fillStyle = hot ? '#ff8fa8' : '#e8eef7'; c.fillText(Math.round(S.v) + ' mV', x0 + w - 10, y0 + 12);
-  c.font = (mini ? 9 : 10) + 'px system-ui';
-  const grid = mini ? [[30, '+30', '#93a4bf', 0], [REST, '', '#93a4bf', 0], [thr(), 'thr', '#ffcf5c', 1]] : [[30, '+30', '#93a4bf', 0], [0, '0', '#93a4bf', 0], [thr(), 'thr', '#ffcf5c', 1], [REST, '−70', '#93a4bf', 0]];
-  for (const [v, lab, col, dash] of grid) {
-    const y = vy(v); c.strokeStyle = dash ? 'rgba(255,207,92,.75)' : 'rgba(147,164,191,.22)'; c.setLineDash(dash ? [4, 3] : []); c.beginPath(); c.moveTo(px0, y); c.lineTo(px1, y); c.stroke();
-    c.fillStyle = col; c.fillText(lab, px0 - 4, y);
+  c.font = '900 ' + (mini ? 13 : 14) + 'px ' + F; c.textAlign = 'right'; c.fillStyle = hot ? P.bad : INK; c.fillText(Math.round(S.v) + ' mV', x0 + w - 12, y0 + 15);
+  c.font = '700 ' + (mini ? 9 : 9.5) + 'px ' + F;
+  const grid = mini ? [[30, '+30', 0], [REST, '−70', 0], [thr(), 'thr', 1]] : [[30, '+30', 0], [0, '0', 0], [thr(), 'thr', 1], [REST, '−70', 0]];
+  for (const [v, lab, dash] of grid) {
+    const y = vy(v); c.lineWidth = dash ? 1.6 : 1; c.strokeStyle = dash ? '#e0a100' : '#dbe3ea'; c.setLineDash(dash ? [4, 3] : []);
+    c.beginPath(); c.moveTo(px0, y); c.lineTo(px1, y); c.stroke();
+    if (dash) { c.textAlign = 'right'; c.fillStyle = '#b07c00'; c.fillText(lab, px1 - 2, y - 6); c.textAlign = 'right'; } else { c.fillStyle = '#6b7c85'; c.fillText(lab, px0 - 5, y); }
   }
   c.setLineDash([]);
-  /* trace with a soft glow */
+  /* trace: blue, red where it is above threshold (a spike) */
   const H = S.hist, N = 400, dx = (px1 - px0) / (N - 1), off = N - H.length;
-  c.save(); c.beginPath(); c.rect(px0, y0 + 2, px1 - px0, h - 4); c.clip();
-  c.lineJoin = 'round'; c.beginPath();
+  c.lineJoin = 'round'; c.lineCap = 'round'; c.beginPath();
   for (let i = 0; i < H.length; i++) { const x = px0 + (i + off) * dx, y = vy(H[i]); i ? c.lineTo(x, y) : c.moveTo(x, y); }
-  c.strokeStyle = 'rgba(94,234,212,.22)'; c.lineWidth = 5; c.stroke();
-  c.strokeStyle = '#5eead4'; c.lineWidth = 1.6; c.stroke();
-  c.restore();
-  for (const m of S.marks) { const x = px1 - (g.t - m.t) / .03 * dx; if (x < px0) continue; c.fillStyle = m.k === 'e' ? C.glu : C.gaba; c.fillRect(x - 1, py1 + (mini ? 2 : 3), 2, mini ? 4 : 5); }
+  c.strokeStyle = '#3f7be0'; c.lineWidth = 2.4; c.stroke();
+  c.save(); c.beginPath(); c.rect(px0 - 2, py0 - 6, px1 - px0 + 4, vy(thr()) - py0 + 6); c.clip();
+  c.beginPath(); for (let i = 0; i < H.length; i++) { const x = px0 + (i + off) * dx, y = vy(H[i]); i ? c.lineTo(x, y) : c.moveTo(x, y); }
+  c.strokeStyle = P.na; c.lineWidth = 2.6; c.stroke(); c.restore();
+  for (const m of S.marks) { const x = px1 - (g.t - m.t) / .03 * dx; if (x < px0) continue; c.fillStyle = m.k === 'e' ? C.glu : C.gaba; c.fillRect(x - 1.2, py1 + (mini ? 1 : 3), 2.4, mini ? 4 : 6); }
   if (!mini) {
-    c.font = '10px system-ui'; c.textAlign = 'left'; c.fillStyle = '#9fb0c8';
-    c.fillText('last 12 game-s · ▮ EPSP  ▮ IPSP · a real spike lasts ~1 ms', x0 + 10, y0 + h - 9);
-    c.fillStyle = C.glu; c.fillRect(x0 + 92, y0 + h - 13, 3, 7); c.fillStyle = C.gaba; c.fillRect(x0 + 131, y0 + h - 13, 3, 7);
+    c.font = '700 9.5px ' + F; c.textAlign = 'left'; c.fillStyle = '#5f6f78';
+    const ft = 'last 12 s ·    EPSP    IPSP · real spike ~1 ms'; c.fillText(ft, x0 + 12, y0 + h - 10);
+    const a = c.measureText('last 12 s · ').width, b = c.measureText('last 12 s ·    EPSP ').width;
+    c.fillStyle = C.glu; c.fillRect(x0 + 12 + a + 2, y0 + h - 14, 3, 8); c.fillStyle = C.gaba; c.fillRect(x0 + 12 + b + 3, y0 + h - 14, 3, 8);
     /* ion legend */
-    const ly = y0 + h + 6; c.fillStyle = 'rgba(4,10,19,.8)'; c.beginPath(); c.roundRect(x0, ly, w, 24, 8); c.fill();
-    const items = [[C.na, 'Na⁺'], [C.k, 'K⁺'], [C.ca, 'Ca²⁺'], [C.cl, 'Cl⁻'], [C.glu, 'glutamate'], [C.atp, 'ATP'], [C.glc, 'glucose']];
-    let lx = x0 + 10; c.font = '10.5px system-ui'; c.textBaseline = 'middle';
-    for (const [col, lab] of items) { c.fillStyle = col; c.beginPath(); c.arc(lx + 4, ly + 12, 3.6, 0, TAU); c.fill(); c.fillStyle = '#d5e2f5'; c.fillText(lab, lx + 11, ly + 12.5); lx += 15 + c.measureText(lab).width + 5; }
+    const ly = y0 + h + 8, items = [[C.na, 'Na⁺'], [C.k, 'K⁺'], [C.ca, 'Ca²⁺'], [C.cl, 'Cl⁻'], [C.glu, 'glutamate']];
+    D.card(c, x0, ly, w, 28, 14);
+    let fs = 10.5; c.font = '800 ' + fs + 'px ' + F;
+    const tot = () => items.reduce((s, it) => s + c.measureText(it[1]).width + 15, 0);
+    while (tot() > w - 18 && fs > 8.5) { fs -= .5; c.font = '800 ' + fs + 'px ' + F; }
+    const gap = (w - 18 - tot()) / (items.length - 1);
+    let lx = x0 + 10; c.textBaseline = 'middle';
+    for (const [col, lab] of items) { D.circle(c, lx + 5, ly + 14, 4.5, col, INK, 1.6); c.fillStyle = INK; c.fillText(lab, lx + 12, ly + 14.5); lx += 15 + c.measureText(lab).width + gap; }
   }
+  c.restore();
 }
 function drawNav(c) {
   const T = performance.now() / 1000;
   for (const b of navBoxes()) {
     const [id, lab, sts] = b.n, cur = S.view === id, st0 = st['nav_' + id];
     const wait = S.tutDone && sts.some(k => st[k] && !st[k].hidden && st[k].ready && st[k].ready(st[k], g));
-    const hov = S.navHover === id;
-    c.fillStyle = cur ? 'rgba(94,234,212,.2)' : hov ? 'rgba(30,50,72,.95)' : 'rgba(4,10,19,.82)';
-    c.strokeStyle = wait ? `rgba(255,225,77,${.65 + .35 * Math.sin(T * 5)})` : cur ? 'rgba(94,234,212,.85)' : 'rgba(148,170,200,.35)';
-    c.lineWidth = wait ? 1.6 : 1; c.beginPath(); c.roundRect(b.x, b.y, b.w, b.h, b.h / 2); c.fill(); c.stroke();
-    c.font = '700 ' + (b.h > 28 ? 12 : 11) + 'px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillStyle = cur ? '#5eead4' : '#dbe6f5'; c.fillText(lab, b.x + b.w / 2 + (wait ? 4 : 0), b.y + b.h / 2 + .5);
-    if (wait) { c.fillStyle = '#ffe14d'; c.beginPath(); c.arc(b.x + b.w / 2 - c.measureText(lab).width / 2 - 4, b.y + b.h / 2, 3, 0, TAU); c.fill(); }
+    const hov = S.navHover === id, dy = cur ? 2 : 0, r = b.h / 2;
+    c.fillStyle = INK; c.beginPath(); c.roundRect(b.x, b.y + 3, b.w, b.h, r); c.fill();
+    c.fillStyle = cur ? P.hi : hov ? '#eef3f6' : '#fff'; c.strokeStyle = INK; c.lineWidth = 2.5; c.beginPath(); c.roundRect(b.x, b.y + dy, b.w, b.h, r); c.fill(); c.stroke();
+    c.font = '900 ' + (b.h > 29 ? 12.5 : 12) + 'px ' + CG.FONT; c.textAlign = 'center'; c.textBaseline = 'middle';
+    const tw = c.measureText(lab).width, cx = b.x + b.w / 2 + (wait ? 5 : 0);
+    c.fillStyle = INK; c.fillText(lab, cx, b.y + dy + b.h / 2 + .5);
+    if (wait) D.circle(c, cx - tw / 2 - 8, b.y + dy + b.h / 2, 4.2 + Math.sin(T * 6) * 1, P.mito, INK, 1.8);
     if (st0) { const w = g.s2w(b.x + b.w / 2, b.y + b.h / 2); st0.x = w[0]; st0.y = w[1]; }
   }
 }

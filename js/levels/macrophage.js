@@ -42,21 +42,59 @@ function along(pts, f) {
   return pts[pts.length - 1];
 }
 
-/* ---------- labels: queued during drawing, then placed in priority order without overlapping ---------- */
+/* ---------- Petri Pop drawing helpers: flat fills + ink outlines of constant screen width ---------- */
+const INK = CG.INK, C = D.C;
+const COL = { air1: '#fffaf3', air2: '#fff0e4', tissue1: '#ffe3dc', tissue2: '#ffcfc6', epi: '#ffc9b5', bm: '#f29a86', plasma: '#ffb6bc', rbc: '#ff5d6c', rbc2: '#e8495a',
+  ecoli: '#6fdc8c', ecoliHi: '#c4f7d3', spn: '#5b8def', spnHi: '#b5ccff', mtb: '#d9975a', mtbBead: '#9c5b2c', dead: '#c5cdd2', opson: '#ff6fb5',
+  neu: '#f3ecff', gran1: '#ffd9a8', gran2: '#ffc2dc', tcell: '#c8f5dc', apop: '#e3dcef', ps: '#b5e655', hla: '#ff8fb3', tlr: '#ff9f43', ifn: '#5b8def', vat: '#4fb3e8',
+  rab5: '#3ecf8e', rab7: '#5b8def', lamp: '#ff5d8f', ox: '#ffd54a' };
+/* stroke the current path as a coloured band with an ink rim (w in world units, rim in screen px) */
+function inkLine(c, w, col, rim) { c.lineWidth = w + 2 * (rim || 1.6) * g.px; c.strokeStyle = INK; c.stroke(); c.lineWidth = w; c.strokeStyle = col; c.stroke(); }
+function dot(c, x, y, r, col, lw) { D.circle(c, x, y, r, col, INK, (lw || 1.5) * g.px); }
+function ves(c, x, y, r, cargo) { dot(c, x, y, r, '#ffffff', 1.8); if (cargo) D.circle(c, x, y, r * .5, cargo); }
+function spark(c, x, y, s, col) {                  // 4-point star (oxidants, signalling "on" cue)
+  c.beginPath();
+  for (let i = 0; i < 8; i++) { const a = i / 8 * TAU - Math.PI / 2, r = i % 2 ? s * .38 : s; i ? c.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r) : c.moveTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+  c.closePath(); c.fillStyle = col || COL.ox; c.fill(); c.strokeStyle = INK; c.lineWidth = 1.5 * g.px; c.stroke();
+}
+function rcpt(c, x, y, ang, s, col) {              // single-pass receptor: stalk + Y head outside, ink-rimmed
+  c.save(); c.translate(x, y); c.rotate(ang); c.lineCap = 'round';
+  c.beginPath(); c.moveTo(-s * .7, 0); c.lineTo(s * .45, 0); c.moveTo(s * .45, 0); c.lineTo(s * .85, -s * .32); c.moveTo(s * .45, 0); c.lineTo(s * .85, s * .32);
+  inkLine(c, s * .18, col, 1.3);
+  dot(c, -s * .75, 0, s * .22, col, 1.3);
+  c.restore();
+}
+function mix(a, b, t) { const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16), f = (s) => [(s >> 16) & 255, (s >> 8) & 255, s & 255], A = f(pa), B = f(pb); return 'rgb(' + A.map((v, i) => Math.round(U.lerp(v, B[i], t))).join(',') + ')'; }
+function mitoArc(c, cx, cy, r, a1, a2, w, heat) {   // mitochondrial tubule: orange body, ink rim, pale cristae
+  c.lineCap = 'round'; c.beginPath(); c.arc(cx, cy, r, a1, a2); inkLine(c, w, heat ? '#ff8f6b' : C.mito, 2);
+  c.strokeStyle = C.mitoIn; c.lineWidth = 1.6 * g.px;
+  const n = Math.max(2, Math.round(Math.abs(a2 - a1) * r / (w * .6)));
+  for (let i = 1; i < n; i++) {
+    const a = a1 + (a2 - a1) * i / n, s = i % 2 ? 1 : -1, co = Math.cos(a), sn = Math.sin(a);
+    c.beginPath(); c.moveTo(cx + co * (r + s * w * .32), cy + sn * (r + s * w * .32)); c.lineTo(cx + co * (r - s * w * .05), cy + sn * (r - s * w * .05)); c.stroke();
+  }
+}
+
+/* ---------- labels: queued during drawing, then placed in priority order without overlapping (and clear of the HUD) ---------- */
 const phone = () => g.W < 560;
 function lab(text, x, y, o, pr) { S.lq.push({ text, x, y, o: o || {}, pr: pr || 0 }); }
 function flushLabels(c) {
-  const placed = [], bot = g.H - (phone() ? 84 : 58);
+  const placed = [], top = (g.safe.top || 0) + 4, bot = g.H - (g.safe.bottom || 0) - 22;
+  c.font = '800 ' + (phone() ? 10 : 11) + 'px ' + CG.FONT;
+  for (const s of g.stations) if (s.upgrade && !s.noLabel && !s.hidden) {          // the engine's workstation tags count as occupied space
+    const [sx, sy] = g.w2s(s.x, s.y), ly = sy + Math.max(s.r * g.scale, 14) + (s.labelDy || 13), tw = c.measureText((s.short || s.name) + ' · Lv 0').width + 30;
+    placed.push([sx - tw / 2, ly - 10, tw, 30]);
+  }
   S.lq.sort((a, b) => b.pr - a.pr);
   for (const l of S.lq) {
     const o = l.o, size = o.size || 11, [sx, sy] = g.w2s(l.x, l.y);
-    c.font = (o.bold ? '700 ' : (o.italic ? 'italic ' : '') + '500 ') + size + 'px system-ui';
+    c.font = (o.italic ? 'italic ' : '') + (o.bold ? '900 ' : '700 ') + size + 'px ' + CG.FONT;
     const w = c.measureText(l.text).width, al = o.align || 'center';
     let x0 = al === 'center' ? sx - w / 2 : al === 'right' ? sx - w : sx;
-    if (l.pr < 90 && (sy > bot || sy < 8 || x0 + w < 12 || x0 > g.W - 12)) continue;    // keep clear of the hint bar and the canvas edges
-    const sh = x0 < 4 ? 4 - x0 : x0 + w > g.W - 4 ? g.W - 4 - x0 - w : 0;            // slide a half-hidden label back into view
+    if (sy > bot || sy < top || x0 + w < 12 || x0 > g.W - 12) continue;          // keep clear of the floating HUD and the canvas edges
+    const sh = x0 < 6 ? 6 - x0 : x0 + w > g.W - 6 ? g.W - 6 - x0 - w : 0;            // slide a half-hidden label back into view
     x0 += sh;
-    const r = [x0 - 3, sy - size * .6 - 1, w + 6, size * 1.2 + 2];
+    const r = [x0 - 3, sy - size * .6 - 2, w + 6, size * 1.2 + 4];
     if (l.pr < 90 && placed.some(q => r[0] < q[0] + q[2] && q[0] < r[0] + r[2] && r[1] < q[1] + q[3] && q[1] < r[1] + r[3])) continue;
     placed.push(r); g.label(l.text, l.x + sh / g.scale, l.y, o);
   }
@@ -67,9 +105,9 @@ function flushLabels(c) {
 function proc(s, cfg) {
   s.jobs = []; s.cfg = cfg;
   s.tryStart = manual => {
-    if (s.jobs.length >= cfg.cap()) { if (manual) g.floatText(s.x, s.y - 1.2, 'Busy…', '#cbd5e1'); return false; }
+    if (s.jobs.length >= cfg.cap()) { if (manual) g.floatText(s.x, s.y - 1.2, 'Busy…', '#ffffff'); return false; }
     const no = cfg.can();
-    if (no !== true) { if (manual) { g.floatText(s.x, s.y - 1.2, no, '#ff9a9a'); CG.sfx('bad'); } return false; }
+    if (no !== true) { if (manual) { g.floatText(s.x, s.y - 1.2, no, '#ff5d73'); CG.sfx('bad'); } return false; }
     const job = { t: 0, dur: cfg.time(), manual }; cfg.start(job); s.jobs.push(job); return true;
   };
   s.onClick = () => s.tryStart(true);
@@ -92,12 +130,12 @@ function pipe(s, cfg) {
       if (manual) {
         const b = cfg.blocked && S.phs.find(q => q.stage === cfg.wait && cfg.blocked(q));
         const mv = S.phs.some(q => q.stage === cfg.wait && q.moving);
-        g.floatText(s.x, s.y - 1.4, b ? cfg.blockMsg : mv ? 'Phagosome on its way…' : cfg.none, b ? '#ff9a9a' : '#cbd5e1'); if (b) CG.sfx('bad');
+        g.floatText(s.x, s.y - 1.4, b ? cfg.blockMsg : mv ? 'Phagosome on its way…' : cfg.none, b ? '#ff5d73' : '#ffffff'); if (b) CG.sfx('bad');
       }
       return false;
     }
     const no = cfg.can(P);
-    if (no !== true) { if (manual) { g.floatText(s.x, s.y - 1.4, no, '#ff9a9a'); CG.sfx('bad'); } return false; }
+    if (no !== true) { if (manual) { g.floatText(s.x, s.y - 1.4, no, '#ff5d73'); CG.sfx('bad'); } return false; }
     if (cfg.pay) cfg.pay(P, manual);
     P.stage = cfg.run; P.t = 0; P.dur = cfg.dur(P); if (cfg.start) cfg.start(P);
     return true;
@@ -130,7 +168,7 @@ function importGlc() {
 }
 function lactateOut() {
   const s = st.mct4, o = mp(s.ma, 3);
-  const t = g.token({ x: PYR_PILE.x, y: PYR_PILE.y, draw: (c, t) => D.circle(c, t.x, t.y, .2, '#d6a2ff', '#6b3f8a', g.px) });
+  const t = g.token({ x: PYR_PILE.x, y: PYR_PILE.y, draw: (c, t) => dot(c, t.x, t.y, .2, '#c79bff') });
   t.to(s, .8).to(o.x + U.rand(-1, 1), o.y + U.rand(-1, 1), 1.2).fade(.4).die();
 }
 
@@ -154,42 +192,35 @@ function drawBug(c, kind, x, y, rot, o) {
   o = o || {};
   const k = 1 - (o.dig || 0) * .85; if (k <= .06) return;
   c.save(); c.translate(x, y); c.rotate(rot); c.scale(k * (o.k || 1), k * (o.k || 1));
-  const dead = o.dead;
-  if (kind === 'ecoli') {
+  const dead = o.dead, lw = 2 * g.px;
+  if (kind === 'ecoli') {                          // Gram-negative rod, ~2 × 0.7 µm, peritrichous flagella
     const L = 2.0 * (1 + (o.div || 0) * .4), W = .72;
-    if (!o.inside && !dead) {                     // peritrichous flagella (drawn short)
-      c.strokeStyle = 'rgba(160,255,210,.35)'; c.lineWidth = 1.2 * g.px;
+    if (!o.inside && !dead) {
+      c.strokeStyle = INK; c.lineWidth = 1.3 * g.px; c.globalAlpha *= .55;
       for (let i = 0; i < 4; i++) { const sy = (i - 1.5) * .18; c.beginPath(); for (let j = 0; j <= 10; j++) { const xx = -L / 2 - j * .22, yy = sy + Math.sin(j * 1.3 + g.t * 9 + i) * .12; j ? c.lineTo(xx, yy) : c.moveTo(xx, yy); } c.stroke(); }
+      c.globalAlpha /= .55;
     }
-    if (!dead && !o.inside) D.glow(c, 0, 0, L * .75, '#62e6a6', .18);
-    const gr = c.createLinearGradient(0, -W / 2, 0, W / 2);              // lit from above: a rounded rod, not a flat pill
-    if (dead) { gr.addColorStop(0, '#8b98a3'); gr.addColorStop(1, '#4f5b66'); }
-    else { gr.addColorStop(0, '#b4f7d6'); gr.addColorStop(.35, '#69e8ab'); gr.addColorStop(1, '#249266'); }
-    c.fillStyle = gr; c.strokeStyle = dead ? '#3c4650' : '#17603f'; c.lineWidth = 1.4 * g.px;
+    c.fillStyle = dead ? COL.dead : COL.ecoli; c.strokeStyle = INK; c.lineWidth = lw;
     c.beginPath(); c.roundRect(-L / 2, -W / 2, L, W, W / 2); c.fill(); c.stroke();
-    D.ellipse(c, -L * .08, -W * .18, L * .3, W * .1, 0, dead ? 'rgba(255,255,255,.08)' : 'rgba(240,255,248,.55)');
-    if (!dead) for (let i = 0; i < 3; i++) D.circle(c, (i - 1) * L * .22 + .1, W * .12 * (i % 2 ? -1 : 1), .07, 'rgba(20,90,60,.45)');   // nucleoid hints
-    if ((o.div || 0) > .65) { c.strokeStyle = '#1f7a52'; c.beginPath(); c.moveTo(0, -W / 2); c.lineTo(0, W / 2); c.stroke(); }
-  } else if (kind === 'spn') {
-    if (!dead) { D.ellipse(c, 0, 0, 1.3, .85, 0, 'rgba(200,220,255,.12)', 'rgba(200,220,255,.4)', 1.2 * g.px); }
+    c.fillStyle = dead ? 'rgba(255,255,255,.45)' : COL.ecoliHi; c.beginPath(); c.roundRect(-L / 2 + W * .3, -W * .3, L - W * .6, W * .2, W * .1); c.fill();
+    if ((o.div || 0) > .65) { c.beginPath(); c.moveTo(0, -W / 2); c.lineTo(0, W / 2); c.stroke(); }
+  } else if (kind === 'spn') {                     // Gram-positive diplococcus in a polysaccharide capsule
+    if (!dead) { c.setLineDash([3 * g.px, 3 * g.px]); D.ellipse(c, 0, 0, 1.3, .85, 0, 'rgba(255,255,255,.75)', INK, 1.4 * g.px); c.setLineDash([]); }
     for (const sg of [-1, 1]) {
-      const gr = c.createRadialGradient(sg * .46 - .14, -.13, .04, sg * .46, 0, .52);
-      if (dead) { gr.addColorStop(0, '#8b98a3'); gr.addColorStop(1, '#55616c'); } else { gr.addColorStop(0, '#d6e6ff'); gr.addColorStop(.45, '#86b6ff'); gr.addColorStop(1, '#3c64b8'); }
-      D.ellipse(c, sg * .46, 0, .5, .38, 0, gr, dead ? '#3c4650' : '#24427f', 1.3 * g.px);
+      D.ellipse(c, sg * .46, 0, .5, .38, 0, dead ? COL.dead : COL.spn, INK, lw);
+      D.ellipse(c, sg * .46 - .12, -.14, .2, .09, 0, dead ? 'rgba(255,255,255,.45)' : COL.spnHi);
     }
     const n = Math.floor((o.op || 0) * 8);
-    c.strokeStyle = '#ffd6f0'; c.lineWidth = 1.6 * g.px;
     for (let i = 0; i < n; i++) {                 // IgG (Y) and C3b (dot) opsonins on the capsule
       const a = i / 8 * TAU + .3, px = Math.cos(a) * 1.32, py = Math.sin(a) * .88;
-      if (i % 2) D.circle(c, px, py, .1, '#ffb3c7');
-      else { c.save(); c.translate(px, py); c.rotate(a + Math.PI / 2); c.beginPath(); c.moveTo(0, 0); c.lineTo(0, -.18); c.moveTo(0, -.18); c.lineTo(-.12, -.32); c.moveTo(0, -.18); c.lineTo(.12, -.32); c.stroke(); c.restore(); }
+      if (i % 2) dot(c, px, py, .11, COL.opson, 1.2);
+      else { c.save(); c.translate(px, py); c.rotate(a + Math.PI / 2); c.beginPath(); c.moveTo(0, 0); c.lineTo(0, -.18); c.lineTo(-.12, -.32); c.moveTo(0, -.18); c.lineTo(.12, -.32); inkLine(c, 1.8 * g.px, COL.opson, 1); c.restore(); }
     }
-  } else {                                         // M. tuberculosis: thin, slightly curved, waxy, beaded
+  } else {                                         // M. tuberculosis: thin (~0.5 µm), slightly curved, waxy, beaded
     c.lineCap = 'round';
-    const path = () => { c.beginPath(); c.moveTo(-1.5, 0); c.quadraticCurveTo(0, -.35, 1.5, 0); };
-    path(); c.lineWidth = .5; c.strokeStyle = dead ? '#3c4650' : '#a86f45'; c.stroke();     // ~0.5 µm wide (real: 0.2–0.5 µm)
-    path(); c.lineWidth = .34; c.strokeStyle = dead ? '#6f7d88' : '#ffcfa0'; c.stroke();
-    if (!dead) for (let i = 0; i < 4; i++) D.circle(c, -1.05 + i * .7, -.12 - Math.sin((i + .5) / 4 * Math.PI) * .05, .08, '#c98a5a');
+    c.beginPath(); c.moveTo(-1.5, 0); c.quadraticCurveTo(0, -.35, 1.5, 0);
+    inkLine(c, .46, dead ? COL.dead : COL.mtb, 2);
+    if (!dead) for (let i = 0; i < 4; i++) D.circle(c, -1.05 + i * .7, -.12 - Math.sin((i + .5) / 4 * Math.PI) * .05, .09, COL.mtbBead);
   }
   c.restore();
 }
@@ -213,15 +244,15 @@ function canBind() {
 }
 function bind(manual) {
   const no = canBind();
-  if (no !== true) { if (manual) { g.floatText(st.recog.x, st.recog.y - 1.4, no, '#ff9a9a'); CG.sfx('bad'); } return false; }
+  if (no !== true) { if (manual) { g.floatText(st.recog.x, st.recog.y - 1.4, no, '#ff5d73'); CG.sfx('bad'); } return false; }
   const bp = mp(DA, 1.15);
   let best = null, bd = 1e9;
   for (const b of S.bugs) if (bindable(b)) { const d = U.dist(b.x, b.y, bp.x, bp.y); if (d < bd) { bd = d; best = b; } }
   S.bugs.splice(S.bugs.indexOf(best), 1);
   S.phs.push({ kind: best.kind, stage: 'pull', x: best.x, y: best.y, tx: bp.x, ty: bp.y, sp: 14, t: 0, dur: 1, pH: 7.3, rab: 0, lamp: false, alive: true, fade: 1, rot: best.rot, op: best.op, zone: null, slot: -1, moving: true });
   S.stats.bound++; g.learn('m_phago');
-  if (best.kind === 'spn') g.floatText(bp.x, bp.y - 1.4, 'FcγRIIA grabs IgG', '#ffb3e6');
-  else if (manual) g.floatText(bp.x, bp.y - 1.4, best.kind === 'mtb' ? 'bound (CR3 · mannose receptor)' : 'bound by MARCO', '#8fd3ff');
+  if (best.kind === 'spn') g.floatText(bp.x, bp.y - 1.4, 'FcγRIIA grabs IgG', '#ff8fd8');
+  else if (manual) g.floatText(bp.x, bp.y - 1.4, best.kind === 'mtb' ? 'bound (CR3 · mannose receptor)' : 'bound by MARCO', '#56c6f0');
   return true;
 }
 function updPhs(dt) {
@@ -275,7 +306,7 @@ function updNeus(dt) {
       const b = n.tgt, d = U.dist(n.x, n.y, b.x, b.y);
       if (d < 6.4) {                           // touching its edge: a pseudopod reaches out
         S.bugs.splice(S.bugs.indexOf(b), 1); n.eaten++; n.tgt = null; S.stats.neuKill++;
-        g.burst(b.x, b.y, '#dfe8ff', 10, 3); g.floatText(b.x, b.y - 1, 'eaten by a neutrophil', '#dfe8ff');
+        g.burst(b.x, b.y, '#ffffff', 10, 3); g.floatText(b.x, b.y - 1, 'eaten by a neutrophil', '#ffffff');
       } else { n.h = Math.atan2(b.y - n.y, b.x - n.x); n.x += Math.cos(n.h) * 4 * dt; n.y += Math.sin(n.h) * 4 * dt; }
     } else { n.h += U.rand(-1, 1) * dt; n.x += Math.cos(n.h) * .8 * dt; n.y += Math.sin(n.h) * .8 * dt; }
     const a = Math.atan2(n.y, n.x), m = rc(a) + 2.6;
@@ -310,9 +341,9 @@ function updT(dt) {
   } else {
     const p = tDock(); tc.x = p.x; tc.y = p.y; tc.t += dt;
     if (tc.t > 2.5 && !tc.rel) {
-      tc.rel = true; g.floatText(tc.x, tc.y + 2.8, 'TCR + CD4 recognise peptide–HLA-DR', '#9af0c8'); g.ring(st.pres.x, st.pres.y, '#9af0c8', .5, 4, .9);
+      tc.rel = true; g.floatText(tc.x, tc.y + 2.8, 'TCR + CD4 recognise peptide–HLA-DR', '#3ecf8e'); g.ring(st.pres.x, st.pres.y, '#3ecf8e', .5, 4, .9);
       for (let i = 0; i < 4; i++) g.after(i * .45, () => {
-        const t = g.token({ x: tc.x + 1.5, y: tc.y + 2, draw: (c, t) => { D.circle(c, t.x - .14, t.y, .17, '#ffe08a', '#7a5c00', g.px); D.circle(c, t.x + .14, t.y, .17, '#ffe08a', '#7a5c00', g.px); } });
+        const t = g.token({ x: tc.x + 1.5, y: tc.y + 2, draw: (c, t) => { dot(c, t.x - .14, t.y, .17, C.atp); dot(c, t.x + .14, t.y, .17, C.atp); } });
         t.to(st.ifngr, 1.1).then(() => { if (i === 3 && !S.ifn) { S.ifn = true; g.toast('IFN-γ has reached its receptor. Click <b>IFNGR</b>.', 'good'); } }).fade(.3).die();
       });
     }
@@ -337,11 +368,11 @@ function updExpression(dt) {
 }
 function translate(it) {
   const npc = nucPt(U.deg(it.er ? 245 : 200), 1.02), site = it.er ? { x: st.er.x - .2, y: st.er.y + .3 } : U.pick(FREE_RIBO), col = it.col;
-  const tk = g.token({ x: NUC.x - .5, y: NUC.y + 1.1, draw: (c, t) => D.mrna(c, t.x, t.y, 1.2, '#f0a8ff', t.age * 5) });
-  tk.to(npc, .7).then(t => g.floatText(t.x, t.y - .7, 'mRNA export', '#f0a8ff')).to(site, 1.0)
-    .then(t => { if (it.er) S.erBusy++; t.t0 = t.age; t.draw = (c, t) => { D.ribosome(c, t.x, t.y, .42, true, U.clamp((t.age - t.t0) / TL, 0, 1)); g.label(it.gene, t.x, t.y - 1.1, { size: 9, color: '#f0a8ff', italic: true }); }; })
+  const tk = g.token({ x: NUC.x - .5, y: NUC.y + 1.1, draw: (c, t) => D.mrna(c, t.x, t.y, 1.2, C.mrna, t.age * 5) });
+  tk.to(npc, .7).then(t => g.floatText(t.x, t.y - .7, 'mRNA export', '#ffffff')).to(site, 1.0)
+    .then(t => { if (it.er) S.erBusy++; t.t0 = t.age; t.draw = (c, t) => { D.ribosome(c, t.x, t.y, .42, true, U.clamp((t.age - t.t0) / TL, 0, 1)); g.label(it.gene, t.x, t.y - 1.1, { size: 10, italic: true }); }; })
     .wait(TL)
-    .then(t => { if (it.er) { S.erBusy--; g.floatText(t.x, t.y - .8, 'ER → Golgi', '#e0b040'); } t.draw = it.er ? (c, t) => D.vesicle(c, t.x, t.y, .38, '#f2d58a', col) : (c, t) => D.protein(c, t.x, t.y, .36, col, 3); });
+    .then(t => { if (it.er) { S.erBusy--; g.floatText(t.x, t.y - .8, 'ER → Golgi', '#ffb020'); } t.draw = it.er ? (c, t) => ves(c, t.x, t.y, .38, col) : (c, t) => { D.protein(c, t.x, t.y, .36, col, 3); }; });
   if (it.er) tk.to(st.golgi, .9).wait(.4);
   const dest = it.dest === 'secrete' ? mp(U.rand(U.deg(-50), U.deg(70)), -.3) : st[it.dest];
   tk.to(dest, 1.2).then(t => {
@@ -369,13 +400,13 @@ function updInfl(dt) {
   if (res('dmg') > 55 && !g.obj.side.find(s => s.id === 'dmg')) g.obj.addSide({ id: 'dmg', text: 'Tissue damage is high', hint: 'Bacteria and over-active neutrophils damage the alveolus. Eat bacteria faster, clear apoptotic neutrophils, and once possible express <i>IL10</i>.', check: () => res('dmg') < 35 });
 }
 function updSecretion(dt) {
-  const kinds = [['TNF', '#ff7a59'], ['CXCL8', '#ffd166'], ['IL10', '#7ee787']].filter(k => lv(k[0]));
+  const kinds = [['TNF', '#ff7a59'], ['CXCL8', '#ffd54a'], ['IL10', '#3ecf8e']].filter(k => lv(k[0]));
   if (!kinds.length) return;
   S.secT += dt; if (S.secT < 1.6) return; S.secT = 0;
   const k = U.pick(kinds), a = U.rand(U.deg(-50), U.deg(70)), p = mp(a, -.3), o = mp(a, 3.5);
-  const t = g.token({ x: st.golgi.x, y: st.golgi.y, draw: (c, t) => D.vesicle(c, t.x, t.y, .32, '#f2d58a', k[1]) });
+  const t = g.token({ x: st.golgi.x, y: st.golgi.y, draw: (c, t) => ves(c, t.x, t.y, .32, k[1]) });
   t.to(p.x, p.y, 1.6).then(() => {
-    for (let i = 0; i < 3; i++) { const d = g.token({ x: p.x, y: p.y, draw: (c, t) => D.circle(c, t.x, t.y, .13, k[1]) }); d.to(o.x + U.rand(-2, 2), o.y + U.rand(-2, 2), 2.2).fade(.5).die(); }
+    for (let i = 0; i < 3; i++) { const d = g.token({ x: p.x, y: p.y, draw: (c, t) => dot(c, t.x, t.y, .13, k[1], 1.2) }); d.to(o.x + U.rand(-2, 2), o.y + U.rand(-2, 2), 2.2).fade(.5).die(); }
     if (k[0] === 'TNF' && Math.random() < .25) g.floatText(p.x, p.y - 1, 'ADAM17 cleaves pro-TNF', '#ff7a59');
   }).die();
 }
@@ -390,7 +421,7 @@ function wave() {                                   // a fresh droplet of aspira
   const n = g.obj.i === OI('spn') ? 3 : 5 + (g.obj.i >= OI('help') ? 1 : 0), side = Math.random() < .5 ? -1 : 1;
   const c = { x: side * U.rand(14, 19), y: U.rand(-12, 4) };
   for (let i = 0; i < n; i++) spawnOut('ecoli', c);
-  g.ring(c.x, c.y, '#62e6a6', .5, 5, 1.2);
+  g.ring(c.x, c.y, '#3ecf8e', .5, 5, 1.2);
   g.toast('A fresh droplet is aspirated: <b>+' + n + ' E. coli</b>' + (side < 0 ? ' on the left.' : ' on the right.'), 'bad');
 }
 function bigWave() {
@@ -418,56 +449,78 @@ function outlinePath(c, k) {
 function drawNeu(c, n) {
   const r = 6, f = n.stage === 'dia' ? U.clamp((WALL + 3 - n.y) / 4, .25, 1) : 1;      // squeezing out of the capillary: fades in
   c.save(); c.globalAlpha *= f;
-  const body = c.createRadialGradient(n.x - r * .3, n.y - r * .35, r * .1, n.x, n.y, r);
-  body.addColorStop(0, 'rgba(215,228,255,.26)'); body.addColorStop(.7, 'rgba(170,190,240,.13)'); body.addColorStop(1, 'rgba(150,170,230,.2)');
   c.beginPath();                                                                      // slightly ruffled, crawling outline
   for (let i = 0; i <= 48; i++) { const a = i / 48 * TAU, rr = r * (1 + .035 * Math.sin(5 * a + n.seed + g.t * .8) + .025 * Math.sin(9 * a - g.t * 1.3)); i ? c.lineTo(n.x + Math.cos(a) * rr, n.y + Math.sin(a) * rr) : c.moveTo(n.x + Math.cos(a) * rr, n.y + Math.sin(a) * rr); }
-  c.closePath(); c.fillStyle = body; c.fill(); c.strokeStyle = 'rgba(214,228,255,.6)'; c.lineWidth = 1.4 * g.px; c.stroke();
-  for (let i = 0; i < 30; i++) { const a = n.seed + i * 2.399, d = Math.sqrt((i + .5) / 30) * r * .88; D.circle(c, n.x + Math.cos(a) * d, n.y + Math.sin(a) * d, .13, i % 3 ? 'rgba(255,232,196,.42)' : 'rgba(255,190,220,.4)'); }
+  c.closePath(); c.fillStyle = COL.neu; c.fill(); c.strokeStyle = INK; c.lineWidth = 3 * g.px; c.stroke();
+  for (let i = 0; i < 30; i++) { const a = n.seed + i * 2.399, d = Math.sqrt((i + .5) / 30) * r * .86; D.circle(c, n.x + Math.cos(a) * d, n.y + Math.sin(a) * d, .16, i % 3 ? COL.gran1 : COL.gran2); }
   const lobes = [[-1.7, -.6, 1.15], [0, .5, 1.25], [1.7, -.4, 1.1], [.6, -1.7, .9]];
-  c.strokeStyle = 'rgba(123,95,214,.85)'; c.lineWidth = .32;
-  c.beginPath(); lobes.forEach((l, i) => { i ? c.lineTo(n.x + l[0], n.y + l[1]) : c.moveTo(n.x + l[0], n.y + l[1]); }); c.stroke();
-  for (const l of lobes) {
-    const gx = n.x + l[0], gy = n.y + l[1], lg = c.createRadialGradient(gx - l[2] * .35, gy - l[2] * .4, l[2] * .1, gx, gy, l[2]);
-    lg.addColorStop(0, '#a796f2'); lg.addColorStop(.55, '#6c52c6'); lg.addColorStop(1, '#3d2d84');
-    D.circle(c, gx, gy, l[2], lg, 'rgba(200,190,255,.8)', g.px);
-  }
+  c.beginPath(); lobes.forEach((l, i) => { i ? c.lineTo(n.x + l[0], n.y + l[1]) : c.moveTo(n.x + l[0], n.y + l[1]); }); inkLine(c, .3, C.nucleus, 1.6);
+  for (const l of lobes) { dot(c, n.x + l[0], n.y + l[1], l[2], C.nucleus, 2.2); D.circle(c, n.x + l[0] - l[2] * .35, n.y + l[1] - l[2] * .35, l[2] * .25, 'rgba(255,255,255,.35)'); }
   c.restore();
 }
-function drawRBC(c, r) {                         // biconcave disc seen at a slant: bright thick rim, darker thin centre
-  c.save(); c.translate(r.x, r.y); c.scale(1, .62);
-  D.glow(c, 0, 0, 4.6, '#ff4d5e', .12);
-  const gr = c.createRadialGradient(-.5, -.6, .2, 0, 0, 3.6);
-  gr.addColorStop(0, '#7e1c28'); gr.addColorStop(.38, '#a02a36'); gr.addColorStop(.72, '#d9505b'); gr.addColorStop(.9, '#c43a46'); gr.addColorStop(1, '#7a1a22');
-  c.beginPath(); c.arc(0, 0, 3.6, 0, TAU); c.fillStyle = gr; c.fill();
-  c.strokeStyle = 'rgba(255,170,170,.35)'; c.lineWidth = .16; c.beginPath(); c.arc(0, 0, 3.0, U.deg(200), U.deg(320)); c.stroke();   // rim highlight
-  D.glow(c, .25, .3, 1.9, '#4a0c16', .35);                                                                                         // shadowed central dimple
-  c.restore();
+function drawRBC(c, r) {                         // biconcave disc seen at a slant: thick red rim, paler dimple
+  D.ellipse(c, r.x, r.y, 3.6, 2.25, 0, COL.rbc, INK, 2.5 * g.px);
+  D.ellipse(c, r.x + .2, r.y + .15, 1.9, 1.05, 0, COL.rbc2);
+  c.strokeStyle = '#ffb3bd'; c.lineWidth = 3 * g.px; c.beginPath(); c.ellipse(r.x, r.y, 2.9, 1.7, 0, U.deg(200), U.deg(290)); c.stroke();
 }
 function drawApop(c, t) {
   const k = t.eaten ? Math.max(.25, 1 - (g.t - t.eatT) / 2.6) : 1, r = 4 * k;
-  D.circle(c, t.x, t.y, r, 'rgba(170,170,200,.25)', 'rgba(220,220,240,.6)', 1.4 * g.px);
-  for (let i = 0; i < 5; i++) { const a = t.seed + i * 1.3; D.circle(c, t.x + Math.cos(a) * r, t.y + Math.sin(a) * r, .45 * k, 'rgba(170,170,200,.35)'); }
-  for (let i = 0; i < 4; i++) { const a = t.seed * 2 + i * 1.7; D.circle(c, t.x + Math.cos(a) * r * .35, t.y + Math.sin(a) * r * .35, .55 * k, '#4a3590'); }
-  for (let i = 0; i < 10; i++) { const a = i / 10 * TAU; D.circle(c, t.x + Math.cos(a) * r, t.y + Math.sin(a) * r, .14 * k, '#c8f07a'); }   // exposed phosphatidylserine
+  for (let i = 0; i < 5; i++) { const a = t.seed + i * 1.3; dot(c, t.x + Math.cos(a) * r, t.y + Math.sin(a) * r, .55 * k, COL.apop, 2); }   // membrane blebs
+  dot(c, t.x, t.y, r, COL.apop, 2.5);
+  for (let i = 0; i < 4; i++) { const a = t.seed * 2 + i * 1.7; dot(c, t.x + Math.cos(a) * r * .35, t.y + Math.sin(a) * r * .35, .55 * k, C.nucleolus, 1.8); }   // condensed nuclear fragments
+  for (let i = 0; i < 10; i++) { const a = i / 10 * TAU; dot(c, t.x + Math.cos(a) * r, t.y + Math.sin(a) * r, .16 * k, COL.ps, 1.2); }   // exposed phosphatidylserine
 }
 function drawT(c, tc) {
-  D.circle(c, tc.x, tc.y, 3.6, 'rgba(150,240,200,.16)', '#9af0c8', 1.6 * g.px);
-  D.circle(c, tc.x + .2, tc.y - .3, 2.6, 'rgba(75,63,143,.85)', '#b3a6f5', g.px);
-  if (tc.stage === 'syn') { const p = st.pres; const a = Math.atan2(p.y - tc.y, p.x - tc.x); for (let i = -3; i <= 3; i++) { const aa = a + i * .16; D.circle(c, tc.x + Math.cos(aa) * 3.6, tc.y + Math.sin(aa) * 3.6, .16, '#9af0c8'); } }
+  dot(c, tc.x, tc.y, 3.6, COL.tcell, 3);
+  dot(c, tc.x + .2, tc.y - .3, 2.6, C.nucleus, 2.2);
+  D.circle(c, tc.x - .6, tc.y - 1.2, .7, 'rgba(255,255,255,.3)');
+  if (tc.stage === 'syn') { const p = st.pres; const a = Math.atan2(p.y - tc.y, p.x - tc.x); for (let i = -3; i <= 3; i++) { const aa = a + i * .16; dot(c, tc.x + Math.cos(aa) * 3.6, tc.y + Math.sin(aa) * 3.6, .17, C.good, 1.2); } }
 }
 function drawHLA(c, x, y, ang, s, pep) {
-  c.save(); c.translate(x, y); c.rotate(ang);
-  c.strokeStyle = '#ffb3e6'; c.lineWidth = s * .14;
-  for (const sg of [-1, 1]) { c.beginPath(); c.moveTo(-s * .45, sg * s * .1); c.lineTo(s * .55, sg * s * .14); c.stroke(); D.circle(c, s * .75, sg * s * .18, s * .2, '#ffb3e6', 'rgba(0,0,0,.4)', D.px); }
-  if (pep) D.circle(c, s * .98, 0, s * .12, '#ff5d8f');
+  c.save(); c.translate(x, y); c.rotate(ang); c.lineCap = 'round';
+  for (const sg of [-1, 1]) { c.beginPath(); c.moveTo(-s * .45, sg * s * .1); c.lineTo(s * .55, sg * s * .14); inkLine(c, s * .14, COL.hla, 1.2); dot(c, s * .75, sg * s * .18, s * .2, COL.hla, 1.2); }
+  if (pep) dot(c, s * .98, 0, s * .13, '#ff3d7f', 1.2);
   c.restore();
 }
 function vatIcon(c, x, y, s, spin) {      // V-ATPase: V0 ring in the membrane, V1 head (A3B3) on the cytosolic side
-  c.fillStyle = '#5ab8e0'; c.strokeStyle = 'rgba(0,0,0,.45)'; c.lineWidth = D.px;
+  c.fillStyle = COL.vat; c.strokeStyle = INK; c.lineWidth = 1.8 * g.px;
   c.beginPath(); c.roundRect(x - s * .5, y - s * .2, s, s * .4, s * .1); c.fill(); c.stroke();
-  c.fillRect(x - s * .07, y + s * .2, s * .14, s * .35);
-  for (let i = 0; i < 6; i++) { const a = (spin || 0) + i / 6 * TAU; D.circle(c, x + Math.cos(a) * s * .3, y + s * .85 + Math.sin(a) * s * .18, s * .17, i % 2 ? '#8fe3ff' : '#3d95c2', 'rgba(0,0,0,.4)', D.px); }
+  c.beginPath(); c.rect(x - s * .07, y + s * .2, s * .14, s * .35); c.fill(); c.stroke();
+  for (let i = 0; i < 6; i++) { const a = (spin || 0) + i / 6 * TAU; dot(c, x + Math.cos(a) * s * .3, y + s * .85 + Math.sin(a) * s * .18, s * .17, i % 2 ? '#a5dcff' : COL.vat, 1.3); }
+}
+
+/* workstation tags: shown once the guided steps have reached their machine; on the left flank some sit above their machine so neighbours never collide */
+const TAG_ABOVE = { recog: 1, nox: 1, vat: 1 };
+function tagLayout() {
+  const sc = g.scale;
+  for (const s of g.stations) {
+    if (!s.upgrade) continue;
+    const it = g.shop.by[s.upgrade], hov = g.hover === s || g.sel === s;
+    let on = g.obj.i >= OI(s.tagFrom);
+    if (on && phone() && !hov && g.obj.i > OI('fuel')) {          // phone: only tags that matter right now
+      const next = it.level + it.pending + 1;
+      on = g.hintTarget === s.id || s.progress != null || (next <= it.max && it.req(g) === true && g.res.has(it.cost(next)));
+    }
+    s.noLabel = !(on || hov);
+    s.labelDy = TAG_ABOVE[s.id] ? -2 * Math.max(s.r * sc, 14) - 19 : 13;
+  }
+}
+/* small screen-space card: inflammation and tissue damage meters (+ warnings) */
+function meterCard(c) {
+  const ph = phone(), w = ph ? 132 : 200, warn = S.hypoxia ? '⚠ hypoxia: mitochondria slow' : S.bugs.length >= BUGCAP ? '⚠ alveolus full of bacteria' : '';
+  const h = (ph ? 50 : 58) + (warn ? 16 : 0), x = ph ? 8 : g.W - w - 14, y = ph ? g.H - (g.safe.bottom || 0) - h - 34 : 66;
+  D.card(c, x, y, w, h, 12);
+  const rows = [['Inflammation', res('infl'), '#ff7a59'], ['Tissue damage', res('dmg'), C.bad]];
+  c.textBaseline = 'middle';
+  rows.forEach((r, i) => {
+    const ry = y + 13 + i * (ph ? 19 : 22), fs = ph ? 10 : 11;
+    c.font = '800 ' + fs + 'px ' + CG.FONT; c.fillStyle = INK; c.textAlign = 'left'; c.fillText(ph ? r[0].replace('Tissue ', '') : r[0], x + 10, ry);
+    c.textAlign = 'right'; c.fillText(Math.round(r[1]) + ' %', x + w - 10, ry);
+    c.fillStyle = '#dfe6ee'; c.beginPath(); c.roundRect(x + 10, ry + 7, w - 20, 5, 2.5); c.fill();
+    c.fillStyle = r[2]; c.beginPath(); c.roundRect(x + 10, ry + 7, (w - 20) * U.clamp(r[1] / 100, 0, 1), 5, 2.5); c.fill();
+  });
+  if (warn) { c.font = '900 ' + (ph ? 9 : 10.5) + 'px ' + CG.FONT; c.fillStyle = C.bad; c.textAlign = 'left'; c.fillText(ph ? warn.replace(': mitochondria slow', '').replace(' of bacteria', '') : warn, x + 10, y + h - 12); }
+  c.textAlign = 'center';
 }
 
 /* =========================================================================================== */
@@ -497,19 +550,19 @@ CG.registerLevel({
     Object.assign(S, { bugs: [], phs: [], neus: [], run: {}, bugId: 0, glc: 2, glcFly: 0, pyr: 0, pep: 0, pmhc: 0, impT: 0, bindT: 0, lacT: 0, akT: 0, aaT: 0, neuT: 0, secT: 0, waveT: 0,
       grow: false, waves: false, edema: 0, nfkb: false, act: false, ifn: false, stim: 0, relief: 0, peakInfl: 0, peakDmg: 0, hypoxia: false, erBusy: 0, txQ: [], tx: null, tc: null, outline: [], lq: [],
       stats: { bound: 0, engulf: 0, burst: 0, mat: 0, digest: 0, loaded: 0, presented: 0, kills: 0, neuKill: 0, nadph: 0, atp: 0, lac: 0, glyco: 0, ppp: 0, imp: 0, genes: 0, div: 0, effero: 0 } });
-    g.res.def('atp', { name: 'ATP', v: 40, cap: 150, color: '#ffe14d', desc: 'Adenosine triphosphate. A human cell holds a few mM of ATP and recycles its whole pool within about a minute or less. Here it pays for actin-driven engulfment, proton pumping and gene expression.' })
-      .def('nadph', { name: 'NADPH', v: 6, cap: 24, color: '#6ec6ff', desc: 'Reduced nicotinamide adenine dinucleotide phosphate — the electron donor for biosynthesis and for NOX2, the enzyme of the oxidative burst. Made mainly by the pentose-phosphate pathway (G6PD, PGD).' })
-      .def('aa', { name: 'Amino acids', short: 'aa', v: 12, cap: 40, color: '#ff8ad8', desc: 'Building blocks for new proteins. A macrophage recycles them from what it digests: one E. coli contains roughly a billion amino-acid residues in its proteins.' })
-      .def('bac', { name: 'Live bacteria', short: 'bacteria', v: 5, cap: 40, color: '#62e6a6', fmt: v => String(Math.round(v)), desc: 'Bacteria still alive in the alveolus or inside your phagosomes. Untouched, they keep dividing.' })
-      .def('infl', { name: 'Inflammation', short: 'inflammation', v: 4, cap: 100, color: '#ff7a59', fmt: v => Math.round(v) + ' %', desc: 'Local inflammation: leaky capillaries, plasma proteins (antibodies, complement) and neutrophils entering the alveolus. Some is needed to fight infection; too much damages the gas-exchange surface.' })
-      .def('dmg', { name: 'Tissue damage', short: 'damage', v: 0, cap: 100, color: '#ff4d6d', fmt: v => Math.round(v) + ' %', desc: 'Injury to the alveolar wall from bacterial toxins and from the immune response itself (neutrophil proteases and oxidants). Above 60 % fluid floods the alveolus and the tissue becomes hypoxic.' });
+    g.res.def('atp', { name: 'ATP', v: 40, cap: 150, color: '#ffd54a', desc: 'Adenosine triphosphate. A human cell holds a few mM of ATP and recycles its whole pool within about a minute or less. Here it pays for actin-driven engulfment, proton pumping and gene expression.' })
+      .def('nadph', { name: 'NADPH', v: 6, cap: 24, color: '#6cb2ff', desc: 'Reduced nicotinamide adenine dinucleotide phosphate — the electron donor for biosynthesis and for NOX2, the enzyme of the oxidative burst. Made mainly by the pentose-phosphate pathway (G6PD, PGD).' })
+      .def('aa', { name: 'Amino acids', short: 'aa', v: 12, cap: 40, color: '#ff6fb5', desc: 'Building blocks for new proteins. A macrophage recycles them from what it digests: one E. coli contains roughly a billion amino-acid residues in its proteins.' })
+      .def('bac', { name: 'Live bacteria', short: 'bacteria', v: 5, cap: 40, color: '#3ecf8e', fmt: v => String(Math.round(v)), desc: 'Bacteria still alive in the alveolus or inside your phagosomes. Untouched, they keep dividing.' })
+      .def('infl', { name: 'Inflammation', short: 'inflammation', v: 4, cap: 100, color: '#ff7a59', show: false, fmt: v => Math.round(v) + ' %', desc: 'Local inflammation: leaky capillaries, plasma proteins (antibodies, complement) and neutrophils entering the alveolus. Some is needed to fight infection; too much damages the gas-exchange surface.' })
+      .def('dmg', { name: 'Tissue damage', short: 'damage', v: 0, cap: 100, color: '#e5484d', show: false, fmt: v => Math.round(v) + ' %', desc: 'Injury to the alveolar wall from bacterial toxins and from the immune response itself (neutrophil proteases and oxidants). Above 60 % fluid floods the alveolus and the tissue becomes hypoxic.' });
 
     /* ---------------- plasma-membrane proteins ---------------- */
     mk({ id: 'recog', name: 'Phagocytic receptors (MARCO · SR-A · FcγR)', short: 'Receptors', r: 1.0,
       draw(c, s) {
         const n = 3 + 2 * lv('MARCO');
-        for (let i = 0; i < n; i++) { const a = s.ma + U.deg((i - (n - 1) / 2) * 2.6), p = mp(a); D.receptor(c, p.x, p.y, a, .95, '#7ad7ff', false); }
-        if (lv('FCGR')) for (const d of [-9, 9]) { const a = s.ma + U.deg(d), p = mp(a); D.receptor(c, p.x, p.y, a, .9, '#ffb3e6', false); }
+        for (let i = 0; i < n; i++) { const a = s.ma + U.deg((i - (n - 1) / 2) * 2.6), p = mp(a); rcpt(c, p.x, p.y, a, .95, '#56c6f0'); }
+        if (lv('FCGR')) for (const d of [-9, 9]) { const a = s.ma + U.deg(d), p = mp(a); rcpt(c, p.x, p.y, a, .9, '#ff8fd8'); }
       },
       ready: () => lv('MARCO') < 2 && canBind() === true, onClick: () => bind(true),
       info: { title: 'Phagocytic receptors', sub: 'Plasma membrane · grabbing the prey', body: 'Macrophages recognise bacteria <b>directly</b> with scavenger receptors — MARCO and SR-A (gene <i>MSR1</i>) bind conserved bacterial surface molecules — or <b>indirectly</b> through opsonins: IgG antibodies are bound by Fcγ receptors (FcγRI/CD64, FcγRIIA/CD32A) and the complement fragment iC3b by complement receptor 3 (CR3 = CD11b/CD18). Clustered receptors switch on the engulfment machinery.',
@@ -521,31 +574,30 @@ CG.registerLevel({
     mk({ id: 'tlr4', name: 'TLR4 · MD-2 · CD14 (LPS sensor)', short: 'TLR4', r: 1.0,
       draw(c, s) {
         const a = s.ma; c.save(); c.translate(s.x, s.y); c.rotate(a);
-        const on = S.nfkb || S.tlrBusy;
-        if (on) D.glow(c, .8, 0, 1.6, '#ffb86b', .45);
+        const on = S.nfkb || S.tlrBusy; c.lineCap = 'round';
         for (const y0 of [-.45, .45]) {                         // TLR4 dimer: TM helix, LRR horseshoe outside, TIR domain inside
-          c.strokeStyle = '#ffb86b'; c.lineWidth = .16; c.beginPath(); c.moveTo(-.55, y0); c.lineTo(.35, y0); c.stroke();
-          c.lineWidth = .2; c.beginPath(); c.arc(.95, y0 * 1.3, .5, Math.PI * .75, Math.PI * 2.25); c.stroke();
-          D.ellipse(c, -.7, y0, .22, .18, 0, '#ffb86b', 'rgba(0,0,0,.4)', D.px);
-          D.circle(c, 1.25, y0 * .55, .17, '#ffe08a', 'rgba(0,0,0,.4)', D.px);                        // MD-2
+          c.beginPath(); c.moveTo(-.55, y0); c.lineTo(.35, y0); inkLine(c, .16, COL.tlr, 1.3);
+          c.beginPath(); c.arc(.95, y0 * 1.3, .5, Math.PI * .75, Math.PI * 2.25); inkLine(c, .2, COL.tlr, 1.3);
+          D.ellipse(c, -.7, y0, .22, .18, 0, COL.tlr, INK, 1.3 * g.px);
+          dot(c, 1.25, y0 * .55, .17, C.atp, 1.3);                        // MD-2
         }
-        c.strokeStyle = '#c9a0ff'; c.lineWidth = .18; c.beginPath(); c.arc(.75, -1.45, .38, Math.PI * .7, Math.PI * 2.3); c.stroke();   // CD14 (GPI-anchored)
-        c.beginPath(); c.moveTo(.4, -1.45); c.lineTo(.12, -1.45); c.stroke();
+        c.beginPath(); c.arc(.75, -1.45, .38, Math.PI * .7, Math.PI * 2.3); c.moveTo(.4, -1.45); c.lineTo(.12, -1.45); inkLine(c, .18, '#b58bff', 1.3);   // CD14 (GPI-anchored)
+        if (on) spark(c, -1.3, 0, .38 + .06 * Math.sin(g.t * 8));
         c.restore();
       },
       ready: () => S.allowTLR && !S.nfkb && !S.tlrBusy,
       onClick(s) {
-        if (!S.allowTLR || S.nfkb || S.tlrBusy) { if (!S.nfkb) g.floatText(s.x, s.y - 1.3, S.allowTLR ? 'Signalling…' : 'LPS is binding — signal later', '#cbd5e1'); return; }
+        if (!S.allowTLR || S.nfkb || S.tlrBusy) { if (!S.nfkb) g.floatText(s.x, s.y - 1.3, S.allowTLR ? 'Signalling…' : 'LPS is binding — signal later', '#ffffff'); return; }
         S.tlrBusy = true; g.learn('m_tlr');
         const N = nucPt(U.deg(215), 1.0);
         cascade(s, [{ x: -7.0, y: -4.6, name: 'TIRAP → MyD88' }, { x: -6.0, y: -5.7, name: 'IRAK4 → IRAK1 (Myddosome)' }, { x: -4.6, y: -6.1, name: 'TRAF6 · K63-ubiquitin' }, { x: -3.4, y: -5.3, name: 'TAK1' },
-          { x: -3.2, y: -3.9, name: 'IKKα/β + NEMO' }, { x: st.prot.x, y: st.prot.y, name: 'IκBα-P → proteasome' }, { x: N.x, y: N.y, name: 'NF-κB p65/p50 enters nucleus' }], '#ffb86b',
+          { x: -3.2, y: -3.9, name: 'IKKα/β + NEMO' }, { x: st.prot.x, y: st.prot.y, name: 'IκBα-P → proteasome' }, { x: N.x, y: N.y, name: 'NF-κB p65/p50 enters nucleus' }], '#ff9f43',
           () => {
             S.nfkb = true; S.tlrBusy = false;
             g.banner({ title: 'NF-κB is in the nucleus', text: 'Inflammatory genes switch on within minutes: TNF, IL6, CXCL8, pro-IL1B, HIF1A — and NFKBIA, the inhibitor IκBα itself (negative feedback).', kind: 'good', dur: 8 });
             g.toast('Unlocked in the Genome: <i>TNF · CXCL8 · HIF1A</i>.', 'good');
           },
-          i => { if (i === 5) { st.prot.flash = 1.2; g.floatText(st.prot.x, st.prot.y + 1.2, 'IκBα destroyed', '#c9a0ff'); } });
+          i => { if (i === 5) { st.prot.flash = 1.2; g.floatText(st.prot.x, st.prot.y + 1.2, 'IκBα destroyed', '#b58bff'); } });
       },
       info: { title: 'TLR4 · MD-2 · CD14 — the LPS sensor', sub: 'Plasma membrane · Toll-like receptor', body: 'Lipopolysaccharide (LPS) covers the outer membrane of Gram-negative bacteria such as <i>E. coli</i>. LPS-binding protein (LBP) from plasma hands LPS to <b>CD14</b>, a GPI-anchored protein, which loads its lipid A part into <b>MD-2</b>, bound to <b>TLR4</b>. Two TLR4–MD-2 complexes pair up, bringing their cytoplasmic TIR domains together to start signalling.',
         facts: ['An E. coli cell carries on the order of a million LPS molecules.', 'Humans are far more sensitive to LPS than mice: a few nanograms per kg body weight given intravenously cause fever.', 'Human TLR4–MD-2 responds to the six-chain (hexa-acyl) lipid A of E. coli; the four-chain precursor lipid IVa activates mouse TLR4 but blocks the human receptor.', 'After signalling from the plasma membrane through TIRAP/MyD88, TLR4 is endocytosed and signals again from endosomes through TRAM/TRIF, inducing type I interferon.'],
@@ -554,14 +606,14 @@ CG.registerLevel({
     memb('tlr4', 218);
 
     mk({ id: 'glut1', name: 'GLUT1 glucose transporter (SLC2A1)', short: 'GLUT1', r: .9,
-      draw(c, s) { for (const d of [-2.5, 2.5]) { const a = s.ma + U.deg(d), p = mp(a); D.transporter(c, p.x, p.y, a, .85, '#58d68d', S.glcFly > 0); } },
+      draw(c, s) { for (const d of [-2.5, 2.5]) { const a = s.ma + U.deg(d), p = mp(a); D.transporter(c, p.x, p.y, a, .85, C.glucose, S.glcFly > 0); } },
       info: { title: 'GLUT1 — glucose transporter', sub: 'Plasma membrane · facilitated diffusion (gene SLC2A1)', body: 'Lets glucose slide down its concentration gradient into the cell, using no ATP. Hexokinase immediately turns incoming glucose into glucose-6-phosphate, which keeps the gradient going and traps the sugar inside.',
         facts: ['K<sub>m</sub> ≈ 1–3 mM.', 'Glucose in the alveolar lining fluid is only ~0.4 mM, more than 10× lower than in blood (~5 mM) — which also helps to starve microbes in the airways.', 'Activated macrophages put more GLUT1 on their surface; HIF-1α is one of the transcription factors that drive it.'],
         game: 'Import runs by itself (transporters never need a click); <i>HIF1A</i> makes it faster.', live: () => [['Glucose in cytosol', S.glc], ['Imported so far', S.stats.imp]] } });
     memb('glut1', 150);
 
     mk({ id: 'mct4', name: 'Lactate export: LDHA + MCT4', short: 'MCT4', r: .9,
-      draw(c, s) { D.transporter(c, s.x, s.y, s.ma, .85, '#d6a2ff', S.pyr > 2); },
+      draw(c, s) { D.transporter(c, s.x, s.y, s.ma, .85, '#c79bff', S.pyr > 2); },
       info: { title: 'Lactate dehydrogenase A + MCT4', sub: 'Cytosol → plasma membrane (genes LDHA, SLC16A3)', body: 'When pyruvate is made faster than mitochondria can take it, lactate dehydrogenase A reduces it to lactate (regenerating NAD⁺ for glycolysis), and monocarboxylate transporters (MCT1, MCT4) export the lactate together with a proton.',
         facts: ['Human cells make lactate, not ethanol: they have no pyruvate decarboxylase.', 'MCT4 is a classic HIF-1α target gene.', 'Lactate in inflamed tissue is not just waste: it can dampen inflammatory signalling and favours a repair-type macrophage state.'],
         live: () => [['Lactate exported', S.stats.lac], ['Pyruvate waiting', S.pyr]] } });
@@ -569,13 +621,14 @@ CG.registerLevel({
 
     mk({ id: 'ifngr', name: 'IFN-γ receptor (IFNGR1/2 · JAK1/2)', short: 'IFNGR', r: .9,
       draw(c, s) {
-        for (const d of [-2.2, 2.2]) { const a = s.ma + U.deg(d), p = mp(a); D.receptor(c, p.x, p.y, a, .9, '#9ad0ff', S.ifn && !S.act); const q = mp(a, -.95); D.circle(c, q.x, q.y, .22, S.act ? '#ffe14d' : '#ffd166', 'rgba(0,0,0,.4)', g.px); }
+        for (const d of [-2.2, 2.2]) { const a = s.ma + U.deg(d), p = mp(a); rcpt(c, p.x, p.y, a, .9, COL.ifn); const q = mp(a, -.95); dot(c, q.x, q.y, .22, S.act ? C.good : C.atp, 1.3); }
+        if (S.ifn && !S.act) spark(c, s.x + Math.cos(s.ma) * 1.6, s.y + Math.sin(s.ma) * 1.6, .4 + .08 * Math.sin(g.t * 8));
       },
       ready: () => S.ifn && !S.act && !S.ifnBusy,
       onClick(s) {
-        if (!S.ifn || S.act || S.ifnBusy) { if (!S.ifn) g.floatText(s.x, s.y - 1.3, 'No IFN-γ yet — a T cell must see your HLA-DR peptides', '#cbd5e1'); return; }
+        if (!S.ifn || S.act || S.ifnBusy) { if (!S.ifn) g.floatText(s.x, s.y - 1.3, 'No IFN-γ yet — a T cell must see your HLA-DR peptides', '#ffffff'); return; }
         S.ifnBusy = true; const N = nucPt(U.deg(265), .9), a = mp(s.ma, -1.2);
-        cascade(s, [{ x: a.x, y: a.y, name: 'IFN-γ dimer binds IFNGR1/2' }, { x: 3.6, y: -7.4, name: 'JAK1 + JAK2 activate' }, { x: 4.0, y: -6.0, name: 'STAT1 pY701' }, { x: 4.4, y: -4.3, name: 'STAT1 homodimer (GAF)' }, { x: N.x, y: N.y, name: 'GAS: CIITA · IRF1 · CYBB…' }], '#9ad0ff', () => {
+        cascade(s, [{ x: a.x, y: a.y, name: 'IFN-γ dimer binds IFNGR1/2' }, { x: 3.6, y: -7.4, name: 'JAK1 + JAK2 activate' }, { x: 4.0, y: -6.0, name: 'STAT1 pY701' }, { x: 4.4, y: -4.3, name: 'STAT1 homodimer (GAF)' }, { x: N.x, y: N.y, name: 'GAS: CIITA · IRF1 · CYBB…' }], '#7aa8ff', () => {
           S.act = true; S.ifnBusy = false; g.learn('m_ifng');
           g.banner({ title: 'Classically activated!', text: 'STAT1 switches on CIITA (more HLA-DR), CYBB (more NOX2), IRF1, guanylate-binding proteins and autophagy. Faster killing — and blocked phagosomes can now mature.', kind: 'good', dur: 9 });
         });
@@ -600,7 +653,7 @@ CG.registerLevel({
     mk({ id: 'cup', name: 'Phagocytic cup: actin · Arp2/3 · WASP · PI3K', short: 'Actin cup', r: 1.0,
       draw(c, s) {
         const on = S.phs.some(P => P.stage === 'cup'), a0 = s.ma;
-        c.strokeStyle = on ? 'rgba(255,120,140,.85)' : 'rgba(255,120,140,.35)'; c.lineWidth = .09;
+        c.strokeStyle = on ? '#ff5d73' : 'rgba(255,93,115,.55)'; c.lineWidth = 2 * g.px; c.lineCap = 'round';
         for (let i = 0; i < 7; i++) {
           const a = a0 + U.deg((i - 3) * 9), p = mp(a, -.25), q = mp(a, -1.5 - (i % 2) * .4);
           c.beginPath(); c.moveTo(q.x, q.y); c.lineTo(p.x, p.y); c.stroke();
@@ -614,19 +667,19 @@ CG.registerLevel({
         live: () => [['Cup', S.phs.some(P => P.stage === 'cup') ? 'closing' : S.phs.some(P => P.stage === 'bound') ? 'bacterium bound — ready' : 'empty'], ['Automatic', lv('WAS') >= 2 ? 'yes' : 'no']] } });
     memb('cup', 182, -1.1);
     pipe(st.cup, { wait: 'bound', run: 'cup', none: 'Nothing bound yet — use the receptors', auto: () => lv('WAS') >= 2,
-      can: () => res('atp') >= 5 ? true : 'Needs 5 ATP (actin polymerisation)', pay: (P, man) => { g.res.add('atp', -5); if (man) g.floatText(st.cup.x, st.cup.y - 1.4, '−5 ATP', '#ff9a9a'); },
+      can: () => res('atp') >= 5 ? true : 'Needs 5 ATP (actin polymerisation)', pay: (P, man) => { g.res.add('atp', -5); if (man) g.floatText(st.cup.x, st.cup.y - 1.4, '−5 ATP', '#ff5d73'); },
       dur: () => lv('WAS') >= 3 ? 1.3 : 2.2,
-      finish(P) { P.stage = 'early'; P.rab = 5; P.pH = 7.2; P.sp = 3.5; toZone(P, 'nox'); S.stats.engulf++; g.ring(P.x, P.y, '#8fd3ff', .5, 2.4, .6); g.floatText(P.x, P.y - 1.3, 'phagosome sealed', '#8fd3ff'); } });
+      finish(P) { P.stage = 'early'; P.rab = 5; P.pH = 7.2; P.sp = 3.5; toZone(P, 'nox'); S.stats.engulf++; g.ring(P.x, P.y, '#56c6f0', .5, 2.4, .6); g.floatText(P.x, P.y - 1.3, 'phagosome sealed', '#56c6f0'); } });
 
     mk({ id: 'nox', name: 'NOX2 — respiratory burst', short: 'NOX2', x: ZONE.nox.x, y: ZONE.nox.y, r: 1.2,
       draw(c, s) {
-        c.setLineDash([.3, .3]); D.circle(c, s.x, s.y, 1.25, null, 'rgba(255,240,160,.25)', .06); c.setLineDash([]);
+        c.setLineDash([4 * g.px, 4 * g.px]); D.circle(c, s.x, s.y, 1.25, 'rgba(255,255,255,.22)', 'rgba(255,255,255,.85)', 2 * g.px); c.setLineDash([]);
         const x = s.x - 1.5, y = s.y - 1.7, on = S.phs.some(P => P.stage === 'burst');
-        D.bilayer(c, cc => cc.arc(x, y + 2, 2, U.deg(240), U.deg(300)), .18, '#bfe6ff');
-        D.pump(c, x, y, -Math.PI / 2, .5, '#ffd166');
+        c.beginPath(); c.arc(x, y + 2, 2, U.deg(240), U.deg(300)); inkLine(c, .18, C.membrane, 1.3);
+        D.pump(c, x, y, -Math.PI / 2, .5, C.atp);
         const k = on ? 0 : .5;
-        D.circle(c, x - .45 - k, y + .45 + k * .6, .17, '#ff9d5c'); D.circle(c, x + .45 + k, y + .45 + k * .6, .17, '#ffb3e6'); D.circle(c, x, y + .6 + k, .13, '#7ee787');
-        if (on) D.glow(c, x, y - .2, .9, '#fff6a0', .6);
+        dot(c, x - .45 - k, y + .45 + k * .6, .17, '#ff9f43', 1.2); dot(c, x + .45 + k, y + .45 + k * .6, .17, '#ff8fd8', 1.2); dot(c, x, y + .6 + k, .13, C.good, 1.2);
+        if (on) spark(c, x, y - .55, .35 + .08 * Math.sin(g.t * 10));
       },
       info: { title: 'NOX2 — the respiratory burst', sub: 'Phagosome membrane · NADPH oxidase', body: 'The membrane part, flavocytochrome b<sub>558</sub> (gp91<sup>phox</sup> = NOX2 from <i>CYBB</i>, plus p22<sup>phox</sup>), sits in the phagosome membrane. On activation the cytosolic subunits p47<sup>phox</sup>, p67<sup>phox</sup>, p40<sup>phox</sup> and the GTPase Rac join it. Electrons from cytosolic NADPH pass through FAD and two hemes across the membrane to O₂ inside the phagosome, making <b>superoxide</b> (O₂•⁻).',
         facts: ['NADPH + 2 O₂ → NADP⁺ + 2 O₂•⁻ + H⁺.', 'Superoxide dismutates to hydrogen peroxide. Neutrophils turn H₂O₂ into hypochlorous acid (bleach) with myeloperoxidase; mature tissue macrophages have little myeloperoxidase.', 'A "respiratory burst" because O₂ uptake jumps — but it is not mitochondrial respiration and is insensitive to cyanide.', 'Chronic granulomatous disease: defective NOX2 (about two-thirds of cases are X-linked <i>CYBB</i> mutations) causes recurrent severe bacterial and fungal infections.'],
@@ -636,17 +689,17 @@ CG.registerLevel({
       can: () => res('nadph') >= 2 ? true : 'Needs 2 NADPH — run the pentose-phosphate pathway',
       pay: () => { g.res.add('nadph', -2); S.stats.nadph += 2; },
       dur: () => S.act || lv('CYBB') >= 3 ? .9 : 1.6,
-      start(P) { g.floatText(P.x, P.y - 1.3, '2 NADPH → 4 O₂•⁻', '#fff6a0'); },
+      start(P) { g.floatText(P.x, P.y - 1.3, '2 NADPH → 4 O₂•⁻', '#ffd54a'); },
       finish(P) {
         S.stats.burst++; g.learn('m_burst');
-        if (P.kind !== 'mtb') { P.alive = false; S.stats.kills++; g.floatText(P.x, P.y - 1.3, 'killed by oxidants', '#fff6a0'); }
-        else g.floatText(P.x, P.y - 1.3, 'Mtb survives (KatG, SodA/C)', '#ffcfa0');
+        if (P.kind !== 'mtb') { P.alive = false; S.stats.kills++; g.floatText(P.x, P.y - 1.3, 'killed by oxidants', '#ffd54a'); }
+        else g.floatText(P.x, P.y - 1.3, 'Mtb survives (KatG, SodA/C)', '#ff9f43');
         P.pH = 6.5; P.stage = 'wmat'; toZone(P, 'mat');
       } });
 
     mk({ id: 'vat', name: 'Maturation: Rab5 → Rab7 + V-ATPase', short: 'V-ATPase', x: ZONE.mat.x, y: ZONE.mat.y, r: 1.2,
       draw(c, s) {
-        c.setLineDash([.3, .3]); D.circle(c, s.x, s.y, 1.25, null, 'rgba(140,220,255,.25)', .06); c.setLineDash([]);
+        c.setLineDash([4 * g.px, 4 * g.px]); D.circle(c, s.x, s.y, 1.25, 'rgba(255,255,255,.22)', 'rgba(255,255,255,.85)', 2 * g.px); c.setLineDash([]);
         s.spin = (s.spin || 0) + (S.phs.some(P => P.stage === 'mat') ? g.dt * 10 : 0);
         vatIcon(c, s.x - 1.8, s.y - 1.4, .7, s.spin);
       },
@@ -656,17 +709,17 @@ CG.registerLevel({
         live: () => [['Waiting', S.phs.filter(P => P.stage === 'wmat' && !P.stuck).length], ['Arrested (Mtb)', S.phs.filter(P => P.stuck && P.stage === 'wmat').length], ['Automatic', lv('ATP6V1A') >= 2 ? 'yes' : 'no']] } });
     pipe(st.vat, { wait: 'wmat', run: 'mat', none: 'No phagosome waiting to mature', auto: () => lv('ATP6V1A') >= 2,
       blocked: P => P.kind === 'mtb' && !S.act, blockMsg: 'Blocked by M. tuberculosis (PtpA · SapM) — needs IFN-γ activation',
-      can: () => res('atp') >= 4 ? true : 'Needs 4 ATP (proton pumping)', pay: (P, man) => { g.res.add('atp', -4); if (man) g.floatText(st.vat.x, st.vat.y - 1.4, '−4 ATP', '#ff9a9a'); },
+      can: () => res('atp') >= 4 ? true : 'Needs 4 ATP (proton pumping)', pay: (P, man) => { g.res.add('atp', -4); if (man) g.floatText(st.vat.x, st.vat.y - 1.4, '−4 ATP', '#ff5d73'); },
       dur: P => P.kind === 'mtb' ? 4 : lv('ATP6V1A') >= 2 ? 2 : 3,
-      start(P) { if (P.kind === 'mtb') g.floatText(P.x, P.y - 1.3, 'IFN-γ: autophagy (IRGM) overrides the block', '#9ad0ff'); },
+      start(P) { if (P.kind === 'mtb') g.floatText(P.x, P.y - 1.3, 'IFN-γ: autophagy (IRGM) overrides the block', '#ffffff'); },
       tick(P, p) { P.pH = U.lerp(P.stuck ? 6.4 : 6.5, 5.2, p); P.rab = p > .5 ? 7 : 5; },
       finish(P) { P.stage = 'late'; P.rab = 7; P.stuck = false; toZone(P, 'lys'); S.stats.mat++; g.learn('m_mature'); } });
 
     mk({ id: 'lyso', name: 'Lysosomes: fusion & digestion', short: 'Lysosomes', x: ZONE.lys.x, y: ZONE.lys.y, r: 1.3,
       draw(c, s) {
-        c.setLineDash([.3, .3]); D.circle(c, s.x, s.y, 1.35, null, 'rgba(255,93,143,.3)', .06); c.setLineDash([]);
+        c.setLineDash([4 * g.px, 4 * g.px]); D.circle(c, s.x, s.y, 1.35, 'rgba(255,255,255,.22)', 'rgba(255,255,255,.85)', 2 * g.px); c.setLineDash([]);
         const on = S.phs.some(P => P.stage === 'fuse');
-        [[-1.9, 1.5, .4], [-1.3, 2.1, .3], [1.9, 1.7, .35], [2.6, 1.0, .28]].forEach(l => { D.glow(c, s.x + l[0], s.y + l[1], l[2] * 2.2, '#ff5d8f', on ? .5 : .3); D.circle(c, s.x + l[0], s.y + l[1], l[2], 'rgba(255,93,143,.55)', '#ff9ab8', 1.2 * g.px); });
+        [[-1.9, 1.5, .4], [-1.3, 2.1, .3], [1.9, 1.7, .35], [2.6, 1.0, .28]].forEach((l, i) => { const k = on ? 1 + .12 * Math.sin(g.t * 9 + i) : 1; dot(c, s.x + l[0], s.y + l[1], l[2] * k, C.lysosome, 1.8); D.circle(c, s.x + l[0] - l[2] * .35, s.y + l[1] - l[2] * .35, l[2] * .28, 'rgba(255,255,255,.6)'); });
       },
       info: { title: 'Lysosomes and the phagolysosome', sub: 'Acidic digestive organelles (pH ~4.5–5)', body: 'Lysosomes are small acidic sacs holding about 60 kinds of hydrolase. Rab7, the HOPS tethering complex and SNARE proteins fuse them with the late phagosome. <b>Cathepsins</b> (proteases such as cathepsin D, B, L and S), <b>lysozyme</b>, lipases and nucleases then take the bacterium apart; amino acids, sugars and nucleotides are exported to the cytosol and reused.',
         facts: ['A macrophage contains hundreds of lysosomes.', 'LAMP1 and LAMP2 make up a large share of lysosomal membrane protein; their dense sugar coat shields the membrane from its own enzymes.', 'Lysozyme cuts bacterial peptidoglycan; macrophages secrete lots of it (Alexander Fleming described lysozyme in 1922, before penicillin).', 'Most lysosomal enzymes are tagged with mannose-6-phosphate in the Golgi, which routes them to lysosomes.'],
@@ -677,23 +730,23 @@ CG.registerLevel({
       dur: () => lv('CTSD') >= 2 ? 2 : 3,
       start(P) {
         P.lamp = true;
-        for (let i = 0; i < 3; i++) { const a = U.rand(TAU), t = g.token({ x: P.x + Math.cos(a) * 2.6, y: P.y + Math.sin(a) * 2.6, draw: (c, t) => D.circle(c, t.x, t.y, .3, 'rgba(255,93,143,.7)', '#ff9ab8', g.px) }); t.to(P, .6).fade(.2).die(); }
+        for (let i = 0; i < 3; i++) { const a = U.rand(TAU), t = g.token({ x: P.x + Math.cos(a) * 2.6, y: P.y + Math.sin(a) * 2.6, draw: (c, t) => dot(c, t.x, t.y, .3, C.lysosome) }); t.to(P, .6).fade(.2).die(); }
       },
       tick(P, p) { P.pH = U.lerp(5.2, 4.6, p); P.dig = p; },
       finish(P) {
         if (P.alive) { P.alive = false; S.stats.kills++; }
         if (P.kind === 'mtb') { S.mtbKilled = true; g.banner({ title: 'M. tuberculosis destroyed', text: 'Acid, cathepsins and antimicrobial peptides such as cathelicidin (LL-37) finished it off — possible only after IFN-γ activation.', kind: 'good', dur: 7 }); }
         g.res.add('aa', P.kind === 'ecoli' ? 5 : 3, { x: P.x, y: P.y - 1 }); S.stats.digest++;
-        const pt = g.token({ x: P.x, y: P.y, draw: (c, t) => { D.vesicle(c, t.x, t.y, .32, '#ff9ab8'); D.circle(c, t.x, t.y, .1, '#ff5d8f'); } });
+        const pt = g.token({ x: P.x, y: P.y, draw: (c, t) => ves(c, t.x, t.y, .32, '#ff5d8f') });
         pt.to(st.miic, 1.5).then(() => { S.pep++; }).die();
         P.stage = 'gone'; P.fade = 1;
       } });
 
     mk({ id: 'miic', name: 'MIIC: loading peptides onto HLA-DR', short: 'MIIC', x: -.6, y: -5.4, r: 1.0,
       draw(c, s) {
-        D.circle(c, s.x, s.y, .85, 'rgba(255,179,230,.12)', '#ffb3e6', 2 * g.px);
-        for (let i = 0; i < 6; i++) { const a = i / 6 * TAU + .4; D.circle(c, s.x + Math.cos(a) * .45, s.y + Math.sin(a) * .45, .17, null, 'rgba(255,179,230,.7)', g.px); }
-        for (let i = 0; i < Math.min(S.pep, 6); i++) D.circle(c, s.x - .5 + i * .2, s.y + 1.15, .08, '#ff5d8f');
+        dot(c, s.x, s.y, .85, '#ffd1f0', 2.4);
+        for (let i = 0; i < 6; i++) { const a = i / 6 * TAU + .4; dot(c, s.x + Math.cos(a) * .45, s.y + Math.sin(a) * .45, .17, '#ffffff', 1.1); }
+        for (let i = 0; i < Math.min(S.pep, 6); i++) dot(c, s.x - .5 + i * .2, s.y + 1.15, .08, '#ff3d7f', 1);
       },
       badge: () => S.pep || '', badgeColor: '#ff5d8f',
       info: { title: 'MIIC — MHC class II compartment', sub: 'Late endosome / multivesicular body', body: 'HLA-DR α and β chains are made in the ER together with the <b>invariant chain</b> (CD74), which plugs their peptide groove and steers them to this multivesicular compartment. Cathepsins (notably cathepsin S) trim the invariant chain down to a short fragment, <b>CLIP</b>. The chaperone <b>HLA-DM</b> then swaps CLIP for a peptide from the digested bacterium, and the loaded molecule travels to the cell surface.',
@@ -702,27 +755,27 @@ CG.registerLevel({
         live: () => [['Peptides waiting', S.pep], ['Loaded so far', S.stats.loaded]] } });
     proc(st.miic, { cap: () => 1, time: () => lv('HLA') >= 2 ? 1.2 : 1.8, auto: () => lv('HLA') >= 2,
       can: () => S.pep < 1 ? 'No peptides yet — digest a bacterium first' : true,
-      start(j) { S.pep--; if (j.manual) g.floatText(st.miic.x, st.miic.y - 1.3, 'CLIP → peptide (HLA-DM)', '#ffb3e6'); },
+      start(j) { S.pep--; if (j.manual) g.floatText(st.miic.x, st.miic.y - 1.3, 'CLIP → peptide (HLA-DM)', '#ff8fd8'); },
       finish() {
         S.stats.loaded++; g.learn('m_mhc');
-        const t = g.token({ x: st.miic.x, y: st.miic.y, draw: (c, t) => { D.vesicle(c, t.x, t.y, .32, '#ffb3e6'); D.circle(c, t.x, t.y, .1, '#ff5d8f'); } });
-        t.to(st.pres, 1.4).then(() => { S.pmhc = Math.min(12, S.pmhc + 1); S.stats.presented++; g.ring(st.pres.x, st.pres.y, '#ffb3e6', .3, 1.8, .6); }).die();
+        const t = g.token({ x: st.miic.x, y: st.miic.y, draw: (c, t) => ves(c, t.x, t.y, .32, '#ff5d8f') });
+        t.to(st.pres, 1.4).then(() => { S.pmhc = Math.min(12, S.pmhc + 1); S.stats.presented++; g.ring(st.pres.x, st.pres.y, '#ff5d8f', .3, 1.8, .6); }).die();
       } });
 
     /* ---------------- energy ---------------- */
     mk({ id: 'glyco', name: 'Glycolysis (10 enzymes)', short: 'Glycolysis', x: (LANE.x1 + LANE.x2) / 2, y: (LANE.y1 + LANE.y2) / 2, r: 1.4, labelDy: 14,
       draw(c, s) {
-        c.strokeStyle = 'rgba(124,252,138,.15)'; c.lineWidth = .6; c.beginPath(); c.moveTo(LANE.x1, LANE.y1); c.lineTo(LANE.x2, LANE.y2); c.stroke();
+        c.strokeStyle = 'rgba(255,255,255,.45)'; c.lineWidth = .7; c.lineCap = 'round'; c.beginPath(); c.moveTo(LANE.x1, LANE.y1); c.lineTo(LANE.x2, LANE.y2); c.stroke();
         for (let i = 0; i < 10; i++) {
           const p = i / 9, x = U.lerp(LANE.x1, LANE.x2, p), y = U.lerp(LANE.y1, LANE.y2, p), act = s.jobs.some(j => Math.abs(j.t / j.dur - p) < .07);
-          D.ellipse(c, x, y, .17, .25, .4, act ? '#eaffea' : (i === 0 || i === 2 ? '#e59866' : i === 6 || i === 9 ? '#ffe14d' : '#58b98a'), 'rgba(0,0,0,.4)', g.px);
-          if (g.cam.z > 3.2) g.label(GLY[i], x, y + (i % 2 ? .55 : -.55), { size: 9, color: '#bfe8cf' });
+          D.ellipse(c, x, y, .17 * (act ? 1.25 : 1), .25 * (act ? 1.25 : 1), .4, act ? '#ffffff' : (i === 0 || i === 2 ? '#ff9f43' : i === 6 || i === 9 ? C.atp : C.er), INK, 1.5 * g.px);
+          if (g.scale > 60) g.label(GLY[i], x, y + (i % 2 ? .6 : -.6), { size: 9 });
         }
         for (const j of s.jobs) { const p = j.t / j.dur, x = U.lerp(LANE.x1, LANE.x2, p), y = U.lerp(LANE.y1, LANE.y2, p); if (p < .38) D.glucose(c, x, y, .26, 0); else { D.pyruvate(c, x, y - .25, .22, p * 6); D.pyruvate(c, x, y + .25, .22, p * 6 + 1); } }
         for (let i = 0; i < S.glc; i++) D.glucose(c, GLC_PILE.x + (i % 3) * .5 - .5, GLC_PILE.y + (i / 3 | 0) * .5, .22, 0);
         for (let i = 0; i < Math.min(S.pyr, 8); i++) D.pyruvate(c, PYR_PILE.x + (i % 4) * .42 - .6, PYR_PILE.y + (i / 4 | 0) * .42, .2, .5);
       },
-      badge: () => S.glc || '', badgeColor: '#7CFC8A',
+      badge: () => S.glc || '',
       info: { title: 'Glycolysis', sub: 'Cytosol · 10 enzymes · glucose → 2 pyruvate', body: 'The same ten steps as in yeast, with human isoforms. Two ATP are invested (hexokinase, phosphofructokinase), the sugar is split, and four ATP are paid back. Activated macrophages lean heavily on glycolysis — it is fast and also feeds the pentose-phosphate pathway.',
         facts: ['Net: <b>+2 ATP, +2 NADH, 2 pyruvate</b> per glucose.', 'Order: ' + GLY.join(' → '), 'Activated macrophages switch on HK2, PFKFB3 and the PKM2 splice form of pyruvate kinase (gene <i>PKM</i>); PKM2 can also enter the nucleus and help HIF-1α activate genes.', 'NAD⁺ is regenerated by mitochondria or by lactate dehydrogenase (LDHA).'],
         game: 'NAD⁺ bookkeeping is left out in this level — you mastered it in yeast. Zoom in to read the enzyme names.',
@@ -730,17 +783,17 @@ CG.registerLevel({
     proc(st.glyco, { noRing: true, cap: () => lv('HIF1A') ? 2 : 1, time: () => lv('HIF1A') ? 1.0 : 1.5, auto: () => lv('HIF1A') >= 1,
       autoCan: () => S.pyr < 4 && (lv('G6PD') < 2 || res('nadph') >= 6 || S.glc >= 2),
       can: () => S.glc < 1 ? 'No glucose yet — GLUT1 is importing' : res('atp') < 2 ? 'Needs 2 ATP to prime the sugar' : true,
-      start(j) { S.glc--; g.res.add('atp', -2); j.paid = 0; if (j.manual) g.floatText(st.glyco.x - 1.2, st.glyco.y - 1.2, '−2 ATP (investment)', '#ff9a9a'); g.learn('m_metab'); },
+      start(j) { S.glc--; g.res.add('atp', -2); j.paid = 0; if (j.manual) g.floatText(st.glyco.x - 1.2, st.glyco.y - 1.2, '−2 ATP (investment)', '#ff5d73'); g.learn('m_metab'); },
       tick(j) { if (j.t / j.dur >= .66 && !j.paid) { j.paid = 1; atpPop({ x: U.lerp(LANE.x1, LANE.x2, .66), y: U.lerp(LANE.y1, LANE.y2, .66) }, 2); } },
       finish() { atpPop({ x: LANE.x2, y: LANE.y2 }, 2); S.pyr += 2; S.stats.glyco++; } });
     { const r = st.glyco.ready; st.glyco.ready = () => (g.obj.i >= OI('fuel') || res('atp') < 10) && r(); }
 
     mk({ id: 'ppp', name: 'Pentose-phosphate pathway (G6PD · PGD)', short: 'PPP', x: -6.7, y: 2.9, r: .9,
       draw(c, s) {
-        const pts = [[-.6, .45], [0, 0], [.6, -.45]], cols = ['#6ec6ff', '#58b98a', '#6ec6ff'];
-        pts.forEach((p, i) => D.ellipse(c, s.x + p[0], s.y + p[1], .16, .23, .6, s.jobs.length ? '#dff4ff' : cols[i], 'rgba(0,0,0,.4)', g.px));
+        const pts = [[-.6, .45], [0, 0], [.6, -.45]], cols = [C.nadh, C.er, C.nadh];
+        pts.forEach((p, i) => D.ellipse(c, s.x + p[0], s.y + p[1], .16, .23, .6, s.jobs.length ? '#ffffff' : cols[i], INK, 1.5 * g.px));
         for (const j of s.jobs) { const p = j.t / j.dur; D.glucose(c, s.x - .6 + 1.2 * p, s.y + .45 - .9 * p, .2, 0); }
-        if (g.cam.z > 3.2) ['G6PD', 'PGLS', 'PGD'].forEach((n, i) => g.label(n, s.x + pts[i][0] + .55, s.y + pts[i][1] + .3, { size: 9, color: '#bfe2ff', align: 'left' }));
+        if (g.scale > 60) ['G6PD', 'PGLS', 'PGD'].forEach((n, i) => g.label(n, s.x + pts[i][0] + .55, s.y + pts[i][1] + .3, { size: 9, align: 'left' }));
       },
       info: { title: 'Pentose-phosphate pathway (oxidative branch)', sub: 'Cytosol · NADPH factory', body: 'G6PD and 6-phosphogluconate dehydrogenase (PGD), with the lactonase PGLS between them, oxidise glucose-6-phosphate to ribulose-5-phosphate and CO₂, loading electrons onto NADP⁺.',
         facts: ['Glucose-6-P + 2 NADP⁺ → ribulose-5-P + CO₂ + 2 NADPH.', 'NADPH feeds NOX2 — and glutathione and thioredoxin, which protect the macrophage from its own oxidants.', 'G6PD deficiency affects roughly 400 million people (it protects against malaria); only the most severe forms weaken the respiratory burst.', 'The non-oxidative branch can return ribulose-5-phosphate carbon to glycolysis.'],
@@ -749,11 +802,11 @@ CG.registerLevel({
     proc(st.ppp, { cap: () => 1, time: () => 1.3, auto: () => lv('G6PD') >= 2, autoCan: () => res('nadph') <= g.res.cap('nadph') - 4,
       can: () => S.glc < 1 ? 'No glucose yet — GLUT1 is importing' : res('atp') < 1 ? 'Needs 1 ATP (hexokinase)' : res('nadph') > g.res.cap('nadph') - 2 ? 'NADPH pool is full' : true,
       start() { S.glc--; g.res.add('atp', -1); },
-      finish() { g.res.add('nadph', 2, { x: st.ppp.x, y: st.ppp.y - 1 }); S.stats.ppp++; g.learn('m_burst'); const t = g.token({ x: st.ppp.x, y: st.ppp.y, draw: (c, t) => D.bubble(c, t.x, t.y, .2) }); t.to(st.ppp.x - 2, st.ppp.y - 2.5, 1.8).fade(.4).die(); } });
+      finish() { g.res.add('nadph', 2, { x: st.ppp.x, y: st.ppp.y - 1 }); S.stats.ppp++; g.learn('m_burst'); const t = g.token({ x: st.ppp.x, y: st.ppp.y, draw: (c, t) => D.bubble(c, t.x, t.y, .2, INK) }); t.to(st.ppp.x - 2, st.ppp.y - 2.5, 1.8).fade(.4).die(); } });
     { const r = st.ppp.ready; st.ppp.ready = () => (g.obj.i >= OI('fuel') || res('nadph') < 2) && r(); }
 
     mk({ id: 'mito', name: 'Mitochondria: oxidative phosphorylation', short: 'Mitochondria', x: 4.6, y: 6.6, r: 1.3,
-      draw(c, s) { if (s.jobs.length) D.glow(c, s.x, s.y, 1.8, '#ff9d5c', .35); },
+      draw() {},
       info: () => ({ title: 'Mitochondria', sub: 'Tubular network · respiration', body: 'Pyruvate enters, becomes acetyl-CoA and is burned to CO₂ in the TCA cycle. The electrons pass along Complexes I–IV to oxygen while protons are pumped out, and ATP synthase turns the proton flow back into ATP.',
         facts: ['Human cells get roughly <b>30–32 ATP per glucose</b> (2 from glycolysis + ~28 here) — about twice yeast, partly because human mitochondria have the proton-pumping Complex I.', 'In LPS-activated macrophages the TCA cycle is rewired: citrate is diverted into the antimicrobial metabolite itaconate (enzyme ACOD1/IRG1) and succinate builds up, stabilising HIF-1α. This is most pronounced in mouse macrophages.', 'Alveolar macrophages rely more on oxidative phosphorylation, and less on glycolysis, than most other macrophages.'],
         game: 'Each pyruvate → 14 ATP after ~3 s, one at a time. When tissue damage makes the alveolus hypoxic, respiration runs at less than half speed.',
@@ -766,7 +819,7 @@ CG.registerLevel({
 
     /* ---------------- organelles and other machines ---------------- */
     mk({ id: 'prot', name: '26S proteasome', short: 'Proteasome', x: -4.6, y: -4.2, r: .7,
-      draw(c, s) { s.flash = Math.max(0, (s.flash || 0) - g.dt); D.proteasome(c, s.x, s.y, .55, .4, s.flash > 0); },
+      draw(c, s) { s.flash = Math.max(0, (s.flash || 0) - g.dt); D.proteasome(c, s.x, s.y, .55 * (s.flash > 0 ? 1.15 : 1), .4, false); },
       info: { title: '26S proteasome', sub: 'Cytosol & nucleus · protein shredder', body: 'In the NF-κB pathway, IKKβ phosphorylates IκBα on serines 32 and 36; the SCF<sup>β-TrCP</sup> ubiquitin ligase then tags it with K48-linked ubiquitin and the proteasome destroys it within minutes, freeing NF-κB (p65/p50) to enter the nucleus.',
         facts: ['The same machine as in yeast — conserved across all eukaryotes.', 'Proteasomes also produce the peptides that MHC class I presents (an IFN-γ-induced "immunoproteasome" variant specialises in this).'] } });
     mk({ id: 'er', name: 'Endoplasmic reticulum', short: 'ER', x: 6.4, y: -3.6, r: 1.0,
@@ -788,16 +841,17 @@ CG.registerLevel({
         facts: ['The nucleus fills most of the cell — lymphocytes have little cytoplasm.', 'Losing CD4⁺ T cells (as in untreated HIV infection) makes tuberculosis far more likely to become active disease.', 'Macrophages are poor at priming naive T cells; that is the dendritic cells\' job.'],
         game: 'In a first-ever infection, effector Th1 cells reach the lung only after about a week (about three weeks or more for tuberculosis); here assume an earlier encounter left memory cells. T cells are drawn in by chemokines, not by peptide–HLA itself — the game simply sends one once you display four complexes.' } });
 
-    /* ---------------- station labels: placed by the level so close neighbours never collide ---------------- */
+    /* ---------------- names: shop-linked machines get the engine's workstation tag; the few others get a small label placed here ---------------- */
+    const UP = { recog: ['MARCO', 'grab'], cup: ['WAS', 'cup'], nox: ['CYBB', 'burst'], vat: ['ATP6V1A', 'mat'], lyso: ['CTSD', 'dig'], miic: ['HLA', 'load'], ppp: ['G6PD', 'fuel'], glyco: ['HIF1A', 'fuel'] };
+    for (const id in UP) { st[id].upgrade = UP[id][0]; st[id].tagFrom = UP[id][1]; }
     const out = (id, off, dx) => () => { const s = st[id], p = mp(s.ma, off), k = Math.cos(s.ma); return { x: p.x + (dx || 0), y: p.y, align: k < -.35 ? 'right' : k > .35 ? 'left' : 'center' }; };
     const at = (id, dx, dy, align) => () => ({ x: st[id].x + dx, y: st[id].y + dy, align: align || 'center' });
-    const LBL = { recog: [out('recog', 1.85), 80], tlr4: [out('tlr4', 2.2), 78], cup: [() => { const p = mp(U.deg(174), 1.25); return { x: p.x, y: p.y + .35, align: 'right' }; }, 79],
-      glut1: [out('glut1', 1.5), 60], mct4: [out('mct4', 1.5), 58], ifngr: [out('ifngr', 1.75), 76], pres: [out('pres', 1.75, -1.6), 70],
-      nox: [at('nox', -1.5, -2.75), 77], vat: [at('vat', -2.5, -1.0, 'right'), 77], lyso: [at('lyso', 3.4, 1.5, 'left'), 77], miic: [at('miic', 0, 1.45), 75],
-      ppp: [at('ppp', 0, 1.0), 74], glyco: [() => ({ x: -4.3, y: 7.45, align: 'center' }), 74],
-      prot: [at('prot', 0, 1.0), 40], golgi: [at('golgi', 0, -1.0), 38], er: [at('er', .8, -.1, 'left'), 36], mito: [at('mito', 0, 1.7), 42] };
-    for (const id in LBL) { st[id].lab = LBL[id][0]; st[id].lp = LBL[id][1]; st[id].minor = LBL[id][1] < 50; }
-    for (const s of g.stations) s.noLabel = true;
+    /* [position, priority, when shown without hover] */
+    const LBL = { tlr4: [out('tlr4', 2.2), 78, () => S.allowTLR && !S.nfkb], ifngr: [out('ifngr', 1.9), 76, () => !!S.tc && !S.act], pres: [out('pres', 1.9, -2.2), 70, () => g.obj.i >= OI('pres') && g.obj.i <= OI('ifn')],
+      glut1: [out('glut1', 1.5), 60], mct4: [out('mct4', 1.5), 58], prot: [at('prot', 0, 1.0), 40], golgi: [at('golgi', 0, -1.0), 38], er: [at('er', .8, -.1, 'left'), 36], mito: [at('mito', 0, 1.7), 42],
+      nuc: [at('nuc', .4, -NUC.ry - .55), 50] };
+    for (const id in LBL) { st[id].lab = LBL[id][0]; st[id].lp = LBL[id][1]; st[id].labWhen = LBL[id][2]; }
+    for (const s of g.stations) if (!s.upgrade) s.noLabel = true;
 
     /* ---------------- genes ---------------- */
     const cost = (a, b) => l => ({ atp: a[l], aa: b[l] });
@@ -843,19 +897,19 @@ CG.registerLevel({
       { id: 'mat', text: 'Acidify: mature the phagosome', why: 'Click <b>V-ATPase</b>: Rab5 is swapped for Rab7 and the pH drops (4 ATP).', hint: 'Watch the pH readout. Click <b>V-ATPase</b> to pump protons in.', target: 'vat', check: () => S.stats.mat >= 1 },
       { id: 'dig', text: 'Fuse with lysosomes and digest', why: 'Click <b>Lysosomes</b>: cathepsins and lysozyme take the bacterium apart.', hint: 'Click the <b>lysosomes</b>. The bacterium becomes amino acids — and one peptide goes to the MIIC.', target: 'lyso', check: () => S.stats.digest >= 1 },
       { id: 'load', text: 'Load a peptide onto HLA-DR', why: 'Click the <b>MIIC</b>: HLA-DM swaps CLIP for the bacterial peptide.', hint: 'A peptide has reached the MHC class II compartment. Click the <b>MIIC</b> to load it and send it to the surface.', target: 'miic', check: () => S.stats.loaded >= 1 },
-      { id: 'fuel', text: 'Refuel: glycolysis and the pentose-phosphate pathway', why: 'ATP comes from glycolysis + mitochondria; NADPH from the PPP. Run each of them twice.', hint: 'Click <b>Glycolysis</b> (2 ATP in, 4 out; mitochondria burn the pyruvate for 28 more) and the <b>PPP</b> (glucose → 2 NADPH).', target: 'glyco',
+      { id: 'fuel', text: 'Refuel: run glycolysis and the PPP', why: 'ATP comes from glycolysis + mitochondria; NADPH from the PPP. Run each of them twice.', hint: 'Click <b>Glycolysis</b> (2 ATP in, 4 out; mitochondria burn the pyruvate for 28 more) and the <b>PPP</b> (glucose → 2 NADPH).', target: 'glyco',
         check: () => S.stats.glyco >= 2 && S.stats.ppp >= 2, progress: () => [Math.min(2, S.stats.glyco) + Math.min(2, S.stats.ppp), 4] },
-      { id: 'mop', text: 'Eat the other four bacteria', why: 'Run several phagosomes down the line at once — every station works on the oldest one waiting.', hint: 'Grab, engulf, burn, acidify, digest: keep the whole line busy. Watch ATP and NADPH and refuel when they run low.', target: 'recog',
+      { id: 'mop', text: 'Eat the other four bacteria', why: 'Run several phagosomes down the line at once — each station works on the oldest one waiting.', hint: 'Grab, engulf, burn, acidify, digest: keep the whole line busy. Watch ATP and NADPH and refuel when they run low.', target: 'recog',
         check: () => liveCount() === 0 && S.stats.kills >= 5, progress: () => [Math.min(5, S.stats.kills), 5] },
       { id: 'tlr', text: 'Sense LPS: relay the TLR4 signal', why: 'Click <b>TLR4</b> and follow the kinase cascade to the nucleus.', hint: 'LPS shed by the E. coli is binding TLR4. Click <b>TLR4</b>: MyD88 → IRAKs → TRAF6 → TAK1 → IKK → IκBα destroyed → NF-κB into the nucleus.', target: 'tlr4',
         onStart: () => { S.allowTLR = true; lagOver(); }, check: () => S.nfkb },
-      { id: 'line', text: 'Run the line: kill 13 more bacteria and automate 3 steps', why: 'Bacteria are multiplying and more keep arriving. Each digested one refunds amino acids — spend them on genes in the <b>Genome</b> panel.', hint: 'Fully expressed genes run their station by themselves. You cannot afford them all yet — pick the steps that slow you down most.',
+      { id: 'line', text: 'Kill 13 more bacteria, automate 3 steps', why: 'Bacteria multiply and keep arriving. Digested ones refund amino acids — spend them on <b>genes</b>.', hint: 'Fully expressed genes run their station by themselves. You cannot afford them all yet — pick the steps that slow you down most.',
         onStart: () => { S.k0 = S.stats.kills; }, check: () => n2() >= 3 && S.stats.kills - S.k0 >= 13, progress: () => [Math.min(3, n2()) + Math.min(13, S.stats.kills - S.k0), 16] },
-      { id: 'help', text: 'Call for help: TNF + CXCL8, and let neutrophils eat 6 bacteria', why: 'A big new inoculum has arrived. CXCL8 calls neutrophils; TNF makes the capillary wall sticky and leaky, letting them and plasma through.', hint: 'Express <i>TNF</i> and <i>CXCL8</i>. Neutrophils crawl out of the capillary below and eat bacteria — but they also inflame the tissue.',
+      { id: 'help', text: 'TNF + CXCL8: neutrophils eat 6 bacteria', why: 'A big inoculum arrived. CXCL8 calls neutrophils; TNF makes the capillary leaky so they (and plasma) get in.', hint: 'Express <i>TNF</i> and <i>CXCL8</i>. Neutrophils crawl out of the capillary below and eat bacteria — but they also inflame the tissue.',
         onStart: bigWave, check: () => lv('TNF') && lv('CXCL8') && S.stats.neuKill - S.nk0 >= 6, progress: () => [lv('TNF') + lv('CXCL8') + Math.min(6, S.stats.neuKill - S.nk0), 8] },
-      { id: 'hyp', text: 'Weather the hypoxia: switch on HIF1A', why: 'Inflammatory fluid is seeping into the alveolus. O₂ falls and your mitochondria slow down — but glycolysis needs no oxygen.', hint: 'Express <i>HIF1A</i> (the glycolytic switch) and keep <b>glycolysis</b> running. (Really, low O₂ mainly stops HIF-1α protein from being destroyed; here you buy the gene.) The fluid clears in about half a game-hour — real oedema takes hours to days.', target: 'glyco',
+      { id: 'hyp', text: 'Weather the hypoxia: switch on HIF1A', why: 'Fluid seeps into the alveolus: O₂ falls and mitochondria slow down — but glycolysis needs no oxygen.', hint: 'Express <i>HIF1A</i> (the glycolytic switch) and keep <b>glycolysis</b> running. (Really, low O₂ mainly stops HIF-1α protein from being destroyed; here you buy the gene.) The fluid clears in about half a game-hour — real oedema takes hours to days.', target: 'glyco',
         onStart: () => { S.edema = 32; }, check: () => lv('HIF1A') && S.edema <= 0, progress: () => [lv('HIF1A') * 10 + Math.round(32 - Math.max(0, S.edema)), 42] },
-      { id: 'effero', text: 'Clear away 3 dead neutrophils', why: 'Neutrophils live only a day or two in tissue. Eating them (efferocytosis) stops them spilling their toxic contents, calms inflammation and returns amino acids.', hint: 'Click the grey <b>apoptotic neutrophils</b> as they appear. This also lets you express <i>IL10</i> — but careful: some inflammation is still useful.',
+      { id: 'effero', text: 'Clear away 3 dead neutrophils', why: 'Eating dying neutrophils (efferocytosis) stops them spilling toxins, calms inflammation, returns amino acids.', hint: 'Click the grey <b>apoptotic neutrophils</b> as they appear. This also lets you express <i>IL10</i> — but careful: some inflammation is still useful.',
         onStart: () => { S.ef0 = S.stats.effero; }, check: () => S.stats.effero - S.ef0 >= 3, progress: () => [Math.min(3, S.stats.effero - S.ef0), 3] },
       { id: 'spn', text: 'Destroy the encapsulated pneumococci', why: 'Inflammation lets IgG and complement in; once coated, FcγRIIA (or a neutrophil) can grab them.', hint: 'The blue diplococci have a slippery capsule. Wait for IgG to coat them (pink Ys) — more inflammation coats them faster — and express <i>FCGR2A</i> so your receptors can hold on.',
         onStart: startSpn, check: () => S.spnOn && spnAlive() === 0, progress: () => [Math.max(0, S.spnN - spnAlive()), S.spnN] },
@@ -864,9 +918,9 @@ CG.registerLevel({
       { id: 'pres', text: 'Present 4 new peptide–HLA-DR complexes', why: 'Only a helper T cell can break the block: it must see what you have eaten.', hint: 'Keep digesting bacteria and loading peptides at the <b>MIIC</b>.', target: 'miic',
         onStart: () => { S.pr0 = S.stats.presented; }, check: () => S.stats.presented - S.pr0 >= 4, progress: () => [Math.min(4, S.stats.presented - S.pr0), 4], onDone: startT },
       { id: 'ifn', text: 'Receive IFN-γ: click the IFN-γ receptor', why: 'The T cell recognised your peptides and answers with IFN-γ → JAK1/2 → STAT1.', hint: 'Wait for the T cell to dock and release IFN-γ, then click <b>IFNGR</b> to send STAT1 to the nucleus.', target: 'ifngr', check: () => S.act },
-      { id: 'kill', text: 'Kill the M. tuberculosis and clear the infection', why: 'Activated, you can push the Mtb phagosome on to Rab7, acid and lysosomes. No new bacteria are arriving — mop up the rest.', hint: 'Click <b>V-ATPase</b> and then <b>Lysosomes</b> for the arrested phagosome, and keep eating until no live bacteria are left.', target: 'vat',
+      { id: 'kill', text: 'Kill M. tuberculosis, clear the infection', why: 'Activated, you can push the Mtb phagosome on to Rab7, acid and lysosomes. No new bacteria arrive — mop up.', hint: 'Click <b>V-ATPase</b> and then <b>Lysosomes</b> for the arrested phagosome, and keep eating until no live bacteria are left.', target: 'vat',
         onStart: () => { S.waves = false; S.clr0 = Math.max(1, liveCount()); }, check: () => S.mtbKilled && liveCount() === 0, progress: () => [Math.max(0, S.clr0 - liveCount()), S.clr0] },
-      { id: 'res', text: 'Resolve: express IL10 and keep inflammation below 25 % for 20 s', why: 'Stopping in time protects the lung. IL-10 and eating dead neutrophils switch off the response.', hint: 'Express <i>IL10</i> and click any apoptotic neutrophils (efferocytosis). Inflammation must stay below 25 % for twenty minutes.',
+      { id: 'res', text: 'Resolve: IL10, inflammation < 25 % for 20 s', why: 'Stopping in time protects the lung. IL-10 and eating dead neutrophils switch off the response.', hint: 'Express <i>IL10</i> and click any apoptotic neutrophils (efferocytosis). Inflammation must stay below 25 % for twenty minutes.',
         onStart: () => { S.calm = 0; }, check: () => lv('IL10') >= 1 && S.calm >= 20, progress: () => [Math.min(20, Math.floor(S.calm)), 20], onDone: () => g.after(1.5, finish) },
     ]);
     OI = id => g.obj.list.findIndex(o => o.id === id);
@@ -896,7 +950,7 @@ CG.registerLevel({
     /* camera: on a phone the macrophage fills the narrow canvas (bottom ~80 px stay clear for the hint bar); on a desktop the whole alveolar scene shows */
     const base = Math.min(g.W / WW, g.H / WH);
     if (phone()) { const sc = Math.min(g.W / 25, (g.H - 84) / 25); g.cam.z = U.clamp(sc / base, 1, 4); g.cam.x = -1.2; g.cam.y = -1.6 + 42 / sc; }
-    else { const sc = Math.min(g.W / 40, (g.H - 40) / 30); g.cam.z = U.clamp(sc / base, 1, 2); g.cam.x = -.6; g.cam.y = .6 + 10 / sc; }
+    else { const sc = Math.min(g.W / 40, (g.H - 40) / 30); g.cam.z = U.clamp(sc / base, 1, 2); g.cam.x = -.6; g.cam.y = -.4 + 10 / sc; }
   },
 
   update(_, dt) {
@@ -944,29 +998,37 @@ CG.registerLevel({
     g.res.set('bac', liveCount());
   },
 
+  bg(ctx, g, W, H) {                                  // pale pink lung tissue around the alveolus
+    const gr = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * .75);
+    gr.addColorStop(0, COL.tissue1); gr.addColorStop(1, COL.tissue2); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+  },
+
   drawBack(c) {
-    const inf = res('infl');
-    /* alveolar air space with lining fluid; plasma proteins leak in with inflammation */
-    c.fillStyle = `rgba(255,80,60,${inf / 100 * .09})`; c.fillRect(WX, WY, WW, WALL - WY);
+    const inf = res('infl'), ph = phone();
+    tagLayout();
+    /* alveolar air space (a rounded sac) with its thin film of lining fluid; plasma proteins leak in with inflammation */
+    const air = cc => { cc.beginPath(); cc.roundRect(WX, WY, WW, WALL - WY + 1, [7, 7, 0, 0]); };
+    air(c); const ag = c.createLinearGradient(0, WY, 0, WALL); ag.addColorStop(0, COL.air1); ag.addColorStop(1, COL.air2); c.fillStyle = ag; c.fill();
+    if (inf > 1) { c.fillStyle = `rgba(255,93,115,${inf / 100 * .14})`; c.fill(); }
+    c.strokeStyle = INK; c.lineWidth = 3 * g.px; c.stroke();
     const nOps = Math.round(S.fluid.length * inf / 100);
     S.fluid.forEach((p, i) => {
-      if (p.k === 0) { if (i % 9 === 0) D.glucose(c, p.x, p.y, .2, p.a); return; }
+      if (p.k === 0) { if (i % 9 === 0) D.poly(c, p.x, p.y, .2, 6, p.a, C.glucose, INK, 1.2 * g.px); return; }
       if (i >= nOps * 1.5) return;
-      if (p.k === 1) { c.strokeStyle = 'rgba(255,214,240,.55)'; c.lineWidth = .07; c.save(); c.translate(p.x, p.y); c.rotate(p.a); c.beginPath(); c.moveTo(0, .2); c.lineTo(0, 0); c.lineTo(-.15, -.18); c.moveTo(0, 0); c.lineTo(.15, -.18); c.stroke(); c.restore(); }
-      else D.circle(c, p.x, p.y, .09, 'rgba(255,179,199,.5)');
+      if (p.k === 1) { c.save(); c.translate(p.x, p.y); c.rotate(p.a); c.beginPath(); c.moveTo(0, .2); c.lineTo(0, 0); c.lineTo(-.15, -.18); c.moveTo(0, 0); c.lineTo(.15, -.18); c.strokeStyle = COL.opson; c.lineWidth = 2 * g.px; c.stroke(); c.restore(); }
+      else D.circle(c, p.x, p.y, .1, COL.opson);
     });
     /* alveolar wall: type I epithelial cell, basement membrane, capillary endothelium, blood */
-    c.fillStyle = 'rgba(214,178,140,.35)'; c.fillRect(WX, WALL, WW, .35);
-    c.fillStyle = 'rgba(160,140,120,.35)'; c.fillRect(WX, WALL + .35, WW, .15);
-    c.fillStyle = 'rgba(214,178,140,.28)'; c.fillRect(WX, WALL + .5, WW, .3);
-    c.fillStyle = 'rgba(120,20,30,.35)'; c.fillRect(WX, WALL + .8, WW, 5.2);
-    c.fillStyle = 'rgba(214,178,140,.28)'; c.fillRect(WX, WALL + 6, WW, .3);
-    for (const r of S.rbc) drawRBC(c, r);
-    if (g.showLabels) {
-      const lx = Math.max(WX + .6, g.s2w(14, 0)[0]), ty = Math.max(WY + 1.2, g.s2w(0, 18)[1]);
-      lab(phone() ? 'alveolar air space' : 'alveolar air space (thin film of lining fluid)', lx, ty, { color: '#a9cdea', align: 'left', size: 10 }, 20);
-      lab(phone() ? 'alveolar wall' : 'alveolar wall: type I epithelial cell + capillary endothelium', lx, WALL - .55, { color: '#dcbb98', align: 'left', size: 10 }, 22);
-      lab(phone() ? 'capillary · red cells 7.5 µm' : 'capillary · red blood cells 7.5 µm', lx, WALL + 6.75, { color: '#ffa8a8', align: 'left', size: 10 }, 21);
+    const band = (y, h, col) => { c.fillStyle = col; c.fillRect(WX, y, WW, h); };
+    band(WALL, .4, COL.epi); band(WALL + .4, .14, COL.bm); band(WALL + .54, .3, COL.epi);
+    band(WALL + .84, 5.16, COL.plasma); band(WALL + 6, .3, COL.epi);
+    c.strokeStyle = INK; c.lineWidth = 2.5 * g.px;
+    for (const y of [WALL, WALL + .84, WALL + 6, WALL + 6.3]) { c.beginPath(); c.moveTo(WX, y); c.lineTo(WX + WW, y); c.stroke(); }
+    c.beginPath(); c.moveTo(WX, WALL); c.lineTo(WX, WALL + 6.3); c.moveTo(WX + WW, WALL); c.lineTo(WX + WW, WALL + 6.3); c.stroke();
+    c.save(); c.beginPath(); c.rect(WX, WALL + .84, WW, 5.16); c.clip(); for (const r of S.rbc) drawRBC(c, r); c.restore();
+    if (g.showLabels && !ph) {
+      const lx = Math.min(WX + WW - .6, g.s2w(g.W - 16, 0)[0]);
+      lab('capillary · red cells 7.5 µm', lx, WALL + 3.4, { align: 'right', size: 10 }, 21);
     }
     /* other cells and the bacteria (drawn under the macrophage) */
     for (const n of S.neus) drawNeu(c, n);
@@ -976,43 +1038,41 @@ CG.registerLevel({
       c.globalAlpha = f; drawBug(c, b.kind, b.x, b.y, b.rot, { op: b.op, div: b.kind === 'ecoli' ? b.div : 0, k: .6 + .4 * f });
     }
     c.globalAlpha = 1;
-    if (g.showLabels && S.neus.length) { const n = S.neus[0]; lab('neutrophil', n.x, n.y - 6.6, { color: '#d6e4ff', size: 10 }, 30); }
-    if (S.tc && g.showLabels) lab('CD4⁺ T cell', S.tc.x + 4.2, S.tc.y - 2.6, { color: '#a6f3cf', size: 10, align: 'left' }, 66);
+    if (g.showLabels && S.neus.length) { const n = S.neus[0]; lab('neutrophil', n.x, n.y - 6.7, { size: 10 }, 30); }
+    if (S.tc && g.showLabels) lab('CD4⁺ T cell', S.tc.x + 4.2, S.tc.y - 2.6, { size: 11, align: 'left' }, 66);
 
     /* ---- the macrophage ---- */
     const N = 150; S.outline.length = 0;
     for (let i = 0; i < N; i++) { const a = i / N * TAU, r = rc(a); S.outline.push([Math.cos(a) * r, Math.sin(a) * r]); }
-    const gr = c.createRadialGradient(-2, -2, 1, 0, 0, 11);
-    gr.addColorStop(0, '#1f4d66'); gr.addColorStop(1, '#143349');
+    const gr = c.createRadialGradient(-3, -3, 1, 0, 0, 11);
+    gr.addColorStop(0, C.cyto1); gr.addColorStop(1, C.cyto2);
     outlinePath(c, 1); c.fillStyle = gr; c.fill();
-    c.fillStyle = 'rgba(255,255,255,.045)'; for (const d of S.dots) { c.beginPath(); c.arc(d[0], d[1], .1, 0, TAU); c.fill(); }
-    /* actin cortex (phalloidin-red), brighter at the cup */
-    outlinePath(c, .975); c.strokeStyle = 'rgba(255,110,130,.22)'; c.lineWidth = .35; c.stroke();
+    c.fillStyle = 'rgba(255,255,255,.3)'; for (const d of S.dots) { c.beginPath(); c.arc(d[0], d[1], .08, 0, TAU); c.fill(); }
+    /* actin cortex just under the membrane */
+    outlinePath(c, .972); c.strokeStyle = 'rgba(255,111,138,.3)'; c.lineWidth = .35; c.stroke();
     /* microtubules from the centrosome */
-    c.strokeStyle = 'rgba(160,230,255,.11)'; c.lineWidth = .06;
+    c.strokeStyle = 'rgba(255,255,255,.5)'; c.lineWidth = 1.2 * g.px;
     for (const m of S.mts) { const ex = Math.cos(m[0]) * m[1], ey = Math.sin(m[0]) * m[1]; c.beginPath(); c.moveTo(CTR.x, CTR.y); c.quadraticCurveTo((CTR.x + ex) / 2 + m[2], (CTR.y + ey) / 2 - m[2], ex, ey); c.stroke(); }
-    /* ER: sheets hugging the nucleus + tubules (teal) */
-    c.strokeStyle = 'rgba(79,214,180,.55)'; c.lineWidth = .14;
-    for (const s of [1.1, 1.2]) { c.beginPath(); for (let i = 0; i <= 60; i++) { const a = U.deg(215) + i / 60 * U.deg(290), p = nucPt(a, s); i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y); } c.stroke(); }
-    c.strokeStyle = 'rgba(79,214,180,.38)'; c.lineWidth = .1;
-    for (const pts of S.er) { c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])); c.stroke(); }
+    /* ER: sheets hugging the nucleus + tubules */
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    for (const pts of S.er) { c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])); inkLine(c, .12, C.er, 1.1); }
+    for (const sc of [1.12, 1.24]) { c.beginPath(); for (let i = 0; i <= 60; i++) { const a = U.deg(215) + i / 60 * U.deg(290), p = nucPt(a, sc); i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y); } inkLine(c, .14, C.er, 1.3); }
     /* mitochondria */
     const heat = st.mito.jobs.length > 0;
-    for (const m of MITO) D.mitoArc(c, m[0], m[1], m[2], U.deg(m[3]), U.deg(m[4]), m[5], heat);
+    for (const m of MITO) mitoArc(c, m[0], m[1], m[2], U.deg(m[3]), U.deg(m[4]), m[5], heat);
     /* Golgi ribbon around the centrosome */
-    for (let j = 0; j < 5; j++) {
-      c.strokeStyle = `rgba(224,176,64,${.9 - j * .12})`; c.lineWidth = .14;
-      c.beginPath(); c.arc(CTR.x, CTR.y, 1.15 + j * .24, U.deg(-160), U.deg(-35)); c.stroke();
-      c.beginPath(); c.arc(CTR.x, CTR.y, 1.15 + j * .24, U.deg(125), U.deg(190)); c.stroke();
+    for (let j = 0; j < 4; j++) {
+      c.beginPath(); c.arc(CTR.x, CTR.y, 1.15 + j * .32, U.deg(-160), U.deg(-35)); inkLine(c, .15, C.golgi, 1.2);
+      c.beginPath(); c.arc(CTR.x, CTR.y, 1.15 + j * .32, U.deg(125), U.deg(190)); inkLine(c, .15, C.golgi, 1.2);
     }
-    for (let i = 0; i < 5; i++) { const a = U.deg(-160 + i * 30); D.circle(c, CTR.x + Math.cos(a) * 2.6, CTR.y + Math.sin(a) * 2.6, .12, null, '#e0b040', g.px); }
+    for (let i = 0; i < 5; i++) { const a = U.deg(-160 + i * 30); dot(c, CTR.x + Math.cos(a) * 2.7, CTR.y + Math.sin(a) * 2.7, .13, C.golgi, 1.1); }
     /* centrosome: two orthogonal centrioles */
-    D.glow(c, CTR.x, CTR.y, .8, '#9af7c0', .35);
-    c.fillStyle = '#9af7c0'; c.fillRect(CTR.x - .25, CTR.y - .1, .5, .2); c.fillRect(CTR.x + .18, CTR.y - .3, .2, .5);
-    /* lysosomes (LysoTracker-red) */
-    for (const l of S.lys) { D.circle(c, l[0], l[1], l[2], 'rgba(255,93,143,.45)', 'rgba(255,154,184,.8)', 1.1 * g.px); }
-    /* plasma membrane */
-    D.bilayer(c, cc => outlinePath(cc, 1), .26, '#8fd3ff');
+    c.fillStyle = C.ribo; c.strokeStyle = INK; c.lineWidth = 1.2 * g.px;
+    c.beginPath(); c.rect(CTR.x - .25, CTR.y - .1, .5, .2); c.fill(); c.stroke(); c.beginPath(); c.rect(CTR.x + .18, CTR.y - .3, .2, .5); c.fill(); c.stroke();
+    /* lysosomes */
+    for (const l of S.lys) dot(c, l[0], l[1], l[2], C.lysosome, 1.5);
+    /* plasma membrane: orange band with an ink rim */
+    outlinePath(c, 1); inkLine(c, .3, C.membrane, 2.4);
   },
 
   drawMid(c) {
@@ -1020,9 +1080,9 @@ CG.registerLevel({
       const dead = !P.alive;
       if (P.stage === 'pull') {
         const a = Math.atan2(P.y, P.x), f = mp(a, 0);
-        if (Math.hypot(P.x, P.y) > rc(a) + 1.4) {
-          c.strokeStyle = '#8fd3ff'; c.lineWidth = .3; c.beginPath(); c.moveTo(f.x, f.y); c.lineTo(P.x, P.y); c.stroke();
-          c.strokeStyle = '#1f4d66'; c.lineWidth = .12; c.beginPath(); c.moveTo(f.x, f.y); c.lineTo(P.x, P.y); c.stroke();
+        if (Math.hypot(P.x, P.y) > rc(a) + 1.4) {                  // filopodium reeling the bacterium in
+          c.lineCap = 'round'; c.beginPath(); c.moveTo(f.x, f.y); c.lineTo(P.x, P.y); inkLine(c, .3, C.membrane, 1.6);
+          c.lineWidth = .12; c.strokeStyle = C.cyto2; c.stroke();
         }
         drawBug(c, P.kind, P.x, P.y, P.rot, { op: P.op });
         continue;
@@ -1033,64 +1093,64 @@ CG.registerLevel({
         for (const sg of [-1, 1]) {
           const a1 = sg > 0 ? fa : fa - p * Math.PI, a2 = sg > 0 ? fa + p * Math.PI : fa;
           c.lineCap = 'round';
-          c.beginPath(); c.arc(P.x, P.y, R1, a1, a2); c.strokeStyle = '#8fd3ff'; c.lineWidth = .8; c.stroke();
-          c.beginPath(); c.arc(P.x, P.y, R1, a1, a2); c.strokeStyle = '#1d4a63'; c.lineWidth = .5; c.stroke();
-          c.beginPath(); c.arc(P.x, P.y, R1, a1, a2); c.strokeStyle = 'rgba(255,110,130,.5)'; c.lineWidth = .12; c.stroke();
+          c.beginPath(); c.arc(P.x, P.y, R1, a1, a2); inkLine(c, .8, C.membrane, 2);
+          c.lineWidth = .46; c.strokeStyle = C.cyto2; c.stroke();
+          c.lineWidth = .12; c.strokeStyle = 'rgba(255,93,115,.7)'; c.stroke();
         }
-        if (P.stage === 'cup') lab('pseudopods closing', P.x - R1 - .4, P.y, { size: 10, color: '#ffb0bf', align: 'right' }, 50);
+        if (P.stage === 'cup') lab('pseudopods closing', P.x - R1 - .4, P.y, { size: 10, align: 'right' }, 50);
         continue;
       }
       const rx = P.kind === 'mtb' ? 1.95 : P.kind === 'spn' ? 1.05 : 1.35, ry = P.kind === 'mtb' ? .65 : P.kind === 'spn' ? .75 : .62, sh = P.stage === 'gone' ? Math.max(.4, P.fade) : 1 - (P.dig || 0) * .25;
       c.save(); c.globalAlpha *= P.stage === 'gone' ? U.clamp(P.fade, 0, 1) : 1;
       const acid = U.clamp((7.3 - P.pH) / 2.7, 0, 1);
-      if (acid > .3) D.glow(c, P.x, P.y, rx * 1.8, '#ff5d8f', acid * .45);
-      D.ellipse(c, P.x, P.y, rx * sh, ry * sh, P.rot, `rgba(255,70,150,${.06 + acid * .35})`);
+      D.ellipse(c, P.x, P.y, rx * sh, ry * sh, P.rot, mix('#f2fbff', '#ff9fc2', acid));          // lumen turns pink as the pH falls
       drawBug(c, P.kind, P.x, P.y, P.rot, { inside: true, dead, dig: P.dig || 0 });
-      const mc = P.lamp ? '#ff7aa8' : P.rab === 7 ? '#6fa8ff' : '#7ee787';
-      D.ellipse(c, P.x, P.y, rx * sh, ry * sh, P.rot, null, mc, 2.2 * g.px);
-      for (let i = 0; i < 6; i++) { const a = i / 6 * TAU + .3, cs = Math.cos(P.rot), sn = Math.sin(P.rot), ex = Math.cos(a) * rx * sh, ey = Math.sin(a) * ry * sh; D.circle(c, P.x + ex * cs - ey * sn, P.y + ex * sn + ey * cs, .1, mc); }
-      if (P.stage === 'burst') {
-        D.glow(c, P.x, P.y, rx * 1.6, '#fff6a0', .5);
-        c.strokeStyle = '#fffbd0'; c.lineWidth = 1.6 * g.px;
-        for (let i = 0; i < 7; i++) { const a = U.rand(TAU), d = U.rand(.2, 1) * rx * .9, x = P.x + Math.cos(a) * d, y = P.y + Math.sin(a) * d * .5, s = U.rand(.08, .2); c.beginPath(); c.moveTo(x - s, y); c.lineTo(x + s, y); c.moveTo(x, y - s); c.lineTo(x, y + s); c.stroke(); }
+      const mc = P.lamp ? COL.lamp : P.rab === 7 ? COL.rab7 : COL.rab5;
+      c.beginPath(); c.ellipse(P.x, P.y, rx * sh, ry * sh, P.rot, 0, TAU); inkLine(c, 2.6 * g.px, mc, 1.3);
+      for (let i = 0; i < 6; i++) { const a = i / 6 * TAU + .3, cs = Math.cos(P.rot), sn = Math.sin(P.rot), ex = Math.cos(a) * rx * sh, ey = Math.sin(a) * ry * sh; dot(c, P.x + ex * cs - ey * sn, P.y + ex * sn + ey * cs, .11, mc, 1.1); }
+      if (P.stage === 'burst') for (let i = 0; i < 5; i++) {            // superoxide / H2O2 sparks inside the phagosome
+        const a = i * 2.4 + Math.floor(g.t * 6), d = (.35 + .5 * ((i * 7 + Math.floor(g.t * 6)) % 5) / 5) * rx * .9;
+        spark(c, P.x + Math.cos(a) * d, P.y + Math.sin(a) * d * .55, .17 + .06 * Math.sin(g.t * 20 + i));
       }
       c.restore();
       if (P.stage !== 'gone' && (P.stuck || P.slot === 0 || S.run[P.stage])) {
         const t = P.stuck ? 'Rab5 · arrested · pH ' + P.pH.toFixed(1) : 'pH ' + P.pH.toFixed(1);
-        lab(t, P.x, P.y - ry - .6, { size: P.stuck ? 10 : 9, color: P.stuck ? '#ff9a9a' : acid > .5 ? '#ffaac4' : '#d3e3f7', bold: P.stuck }, P.stuck ? 72 : 45);
+        lab(t, P.x, P.y - ry - .55, { size: P.stuck ? 11 : 10, color: P.stuck ? C.bad : acid > .5 ? '#d6336c' : INK, bold: P.stuck || acid > .5 }, P.stuck ? 72 : 45);
       }
     }
     if (g.showLabels && S.bugs.length) {
       const vis = b => { const q = g.w2s(b.x, b.y); return q[0] > 20 && q[0] < g.W - 20 && q[1] > 20 && q[1] < g.H - 20; };
-      const e = S.bugs.find(b => b.kind === 'ecoli' && vis(b)); if (e) lab('E. coli 2 µm', e.x, e.y - 1.2, { size: 10, color: '#7cefb6' }, 32);
-      const s = S.bugs.find(b => b.kind === 'spn' && vis(b)); if (s) lab('S. pneumoniae', s.x, s.y - 1.55, { size: 10, color: '#a9caff' }, 34);
-      const m = S.bugs.find(b => b.kind === 'mtb' && vis(b)); if (m) lab('M. tuberculosis', m.x, m.y - 1.2, { size: 10, color: '#ffd3a8' }, 64);
+      const e = S.bugs.find(b => b.kind === 'ecoli' && vis(b)); if (e) lab('E. coli 2 µm', e.x, e.y - 1.2, { size: 10 }, 32);
+      const s = S.bugs.find(b => b.kind === 'spn' && vis(b)); if (s) lab('S. pneumoniae', s.x, s.y - 1.55, { size: 10 }, 34);
+      const m = S.bugs.find(b => b.kind === 'mtb' && vis(b)); if (m) lab('M. tuberculosis', m.x, m.y - 1.2, { size: 10, color: '#9c5b2c' }, 64);
     }
   },
 
   drawFront(c) {
-    const ph = phone(), wy = Math.max(-RC - 3.4, g.s2w(0, 30)[1]);
-    if (S.hypoxia) lab(ph ? '⚠ hypoxia — mitochondria slowed' : '⚠ alveolus flooding: hypoxia — mitochondria slowed', g.cam.x, wy, { color: '#ffa0a0', bold: true }, 92);
-    else if (S.bugs.length >= BUGCAP) lab('⚠ bacteria have filled the alveolus', g.cam.x, wy, { color: '#ffa0a0', bold: true }, 92);
-    /* station names */
+    const ph = phone();
+    /* names of the machines that have no workstation tag */
     for (const s of g.stations) {
       if (!s.lab || s.hidden) continue;
       const hov = g.hover === s, sel = g.sel === s, tgt = g.hintTarget === s.id;
-      if (!(g.showLabels || hov || sel)) continue;
-      if (s.minor && ph && g.scale < 24 && !hov && !sel) continue;
+      if (!(hov || sel || tgt || (g.showLabels && ((s.labWhen && s.labWhen()) || g.scale > (ph ? 40 : 48))))) continue;
       const p = s.lab();
-      lab(s.short || s.name, p.x, p.y, { align: p.align, size: ph ? 10 : 11, bold: hov || sel || tgt, color: hov || sel ? '#ffffff' : tgt ? '#c4fbee' : s.minor ? '#b4c4d9' : '#e0eaf8' }, hov || sel || tgt ? 95 : s.lp);
-    }
-    /* bacteria beyond the edge of the view show up as small markers on the border */
-    {
-      const m = 7;
-      for (const b of S.bugs) {
-        const [sx, sy] = g.w2s(b.x, b.y); if (sx > 0 && sx < g.W && sy > 0 && sy < g.H) continue;
-        const cx = U.clamp(sx, m, g.W - m), cy = U.clamp(sy, m, g.H - (sy > g.H ? (ph ? 90 : 64) : m)), w = g.s2w(cx, cy);
-        D.circle(c, w[0], w[1], 3.2 * g.px, b.kind === 'spn' ? '#7fb2ff' : b.kind === 'mtb' ? '#ffcfa0' : '#62e6a6', 'rgba(0,0,0,.55)', g.px);
-      }
+      lab(s.short || s.name, p.x, p.y, { align: p.align, size: ph ? 10 : 11, bold: hov || sel || tgt }, hov || sel || tgt ? 95 : s.lp);
     }
     flushLabels(c);
+    /* screen space: bacteria beyond the view as edge markers, and a small inflammation / damage card */
+    c.save(); c.setTransform(g.dpr, 0, 0, g.dpr, 0, 0);
+    const top = (g.safe.top || 0) + 10, bot = g.H - (g.safe.bottom || 0) - 10;
+    for (const b of S.bugs) {
+      const [sx, sy] = g.w2s(b.x, b.y); if (sx > 0 && sx < g.W && sy > top - 10 && sy < bot + 10) continue;
+      const cx = U.clamp(sx, 12, g.W - 12), cy = U.clamp(sy, top + 2, bot - 2), a = Math.atan2(sy - cy, sx - cx);
+      const col = b.kind === 'spn' ? COL.spn : b.kind === 'mtb' ? COL.mtb : COL.ecoli;
+      c.save(); c.translate(cx, cy); c.rotate(a);
+      c.fillStyle = INK; c.beginPath(); c.moveTo(11, 0); c.lineTo(4, -5); c.lineTo(4, 5); c.closePath(); c.fill();
+      c.restore();
+      c.fillStyle = col; c.strokeStyle = INK; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, 5.5, 0, TAU); c.fill(); c.stroke();
+    }
+    meterCard(c);
+    c.restore();
   },
 
   onClick(_, wx, wy) {
@@ -1181,31 +1241,29 @@ const CAPINFO = { title: 'Alveolar capillary', sub: '~5–8 µm wide · separate
 
 /* ---------- nucleus drawing ---------- */
 function drawNucleus(c) {
-  const gr = c.createRadialGradient(NUC.x + .8, NUC.y - .8, .3, NUC.x, NUC.y, NUC.rx);
-  gr.addColorStop(0, '#4b3f8f'); gr.addColorStop(1, '#2d2560');
-  nucPath(c, 1); c.fillStyle = gr; c.fill();
+  nucPath(c, 1); c.fillStyle = C.nucleus; c.fill();
   c.save(); nucPath(c, 1); c.clip();
-  nucPath(c, .95); c.strokeStyle = 'rgba(229,140,192,.3)'; c.lineWidth = .45; c.stroke();         // peripheral heterochromatin
-  c.strokeStyle = '#e58cc0'; c.lineWidth = .12;
+  nucPath(c, .93); c.strokeStyle = 'rgba(255,209,240,.35)'; c.lineWidth = .4; c.stroke();         // peripheral heterochromatin
+  c.strokeStyle = C.chromatin; c.lineWidth = 2.4 * g.px; c.lineCap = 'round';
   for (let i = 0; i < 14; i++) { const a = i * 2.4 + 1, d = .3 + .5 * ((i * 37 % 10) / 10); const x = NUC.x + Math.cos(a) * NUC.rx * d * .8, y = NUC.y + Math.sin(a) * NUC.ry * d * .8; c.beginPath(); c.arc(x, y, .35, a, a + 2.4); c.stroke(); }
-  D.circle(c, NUC.x + 1.3, NUC.y - .6, .75, 'rgba(126,104,220,.9)'); D.circle(c, NUC.x - .2, NUC.y + 1.1, .45, 'rgba(126,104,220,.8)');   // nucleoli
-  if (S.nfkb) for (let i = 0; i < 6; i++) { const a = i * 1.1 + g.t * .2, x = NUC.x + Math.cos(a) * 1.9, y = NUC.y + Math.sin(a * 1.3) * 1.3; D.circle(c, x - .13, y, .16, '#ff9d5c'); D.circle(c, x + .13, y, .14, '#ffcf9c'); }
-  if (S.act) for (let i = 0; i < 5; i++) { const a = i * 1.4 + 2 - g.t * .2, x = NUC.x + Math.cos(a) * 1.4, y = NUC.y + Math.sin(a) * 1.6; D.circle(c, x - .12, y, .14, '#9ad0ff'); D.circle(c, x + .12, y, .14, '#9ad0ff'); }
+  dot(c, NUC.x + 1.3, NUC.y - .6, .75, C.nucleolus, 2); dot(c, NUC.x - .2, NUC.y + 1.1, .45, C.nucleolus, 2);   // nucleoli
+  if (S.nfkb) for (let i = 0; i < 6; i++) { const a = i * 1.1 + g.t * .2, x = NUC.x + Math.cos(a) * 1.9, y = NUC.y + Math.sin(a * 1.3) * 1.3; dot(c, x - .13, y, .16, '#ff9f43', 1.1); dot(c, x + .13, y, .14, '#ffd0a0', 1.1); }
+  if (S.act) for (let i = 0; i < 5; i++) { const a = i * 1.4 + 2 - g.t * .2, x = NUC.x + Math.cos(a) * 1.4, y = NUC.y + Math.sin(a) * 1.6; dot(c, x - .12, y, .14, '#7aa8ff', 1.1); dot(c, x + .12, y, .14, '#7aa8ff', 1.1); }
+  D.circle(c, NUC.x + 1.6, NUC.y - 1.6, .7, 'rgba(255,255,255,.22)');
   c.restore();
-  D.bilayer(c, cc => nucPath(cc, 1), .2, '#b3a6f5');
-  for (let i = 0; i < 18; i++) { const p = nucPt(i / 18 * TAU + .1); D.circle(c, p.x, p.y, .13, '#efeaff'); }   // nuclear pores
+  nucPath(c, 1); c.strokeStyle = INK; c.lineWidth = 3 * g.px; c.stroke();
+  for (let i = 0; i < 18; i++) { const p = nucPt(i / 18 * TAU + .1); dot(c, p.x, p.y, .12, '#ffffff', 1.1); }   // nuclear pores
   if (S.tx) {
     const p = S.tx.t / S.tx.dur, x1 = NUC.x - 1.6, x2 = NUC.x + 1.6, y = NUC.y + 1.6;
-    c.strokeStyle = '#ffffffaa'; c.lineWidth = .1; c.beginPath(); c.moveTo(x1, y); c.lineTo(x2, y); c.stroke();
+    c.beginPath(); c.moveTo(x1, y); c.lineTo(x2, y); inkLine(c, .1, '#ffffff', 1.1);
     const px = U.lerp(x1, x2, p);
-    c.strokeStyle = '#f0a8ff'; c.lineWidth = 2 * g.px; c.beginPath();
+    c.beginPath();
     for (let i = 0; i <= 8; i++) { const q = i / 8, xx = px - q * p * 1.8, yy = y - .2 - q * p * 1.1 + Math.sin(q * 9 + g.t * 6) * .07; i ? c.lineTo(xx, yy) : c.moveTo(xx, yy); }
-    c.stroke();
-    D.ellipse(c, px, y, .3, .22, 0, '#ffb86b', '#7a4a00', g.px);
-    g.label(S.tx.it.gene, (x1 + x2) / 2, y + .6, { size: 9, color: '#f0a8ff', italic: true });
-    g.label('RNA Pol II', px, y - 1.5, { size: 9, color: '#ffb86b', alpha: .9 });
+    inkLine(c, 2.2 * g.px, '#e08bff', 1);
+    D.ellipse(c, px, y, .3, .22, 0, '#ff9f43', INK, 1.4 * g.px);
+    g.label(S.tx.it.gene, (x1 + x2) / 2, y + .65, { size: 10, italic: true });
+    if (g.scale > 30) g.label('RNA Pol II', px, y - 1.5, { size: 9 });
   }
-  if (g.showLabels || g.hover === st.nuc || g.sel === st.nuc) lab('Nucleus', NUC.x + .4, NUC.y - NUC.ry - .55, { color: '#ddd7ff', size: phone() ? 10 : 11, bold: g.hover === st.nuc || g.sel === st.nuc }, 50);
 }
 
 function finish() {

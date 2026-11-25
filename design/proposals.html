@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cellworks — design directions</title>
+<style>
+:root{--round:ui-rounded,"SF Pro Rounded","Nunito",system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#12151c;color:#e9edf5;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 20px 80px}
+h1{font:800 34px var(--round);margin:0 0 6px}
+.lead{color:#a4afc2;max-width:760px;margin:0 0 18px}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:0 0 34px;padding:0;list-style:none}
+.rules li{background:#1b2030;border:1px solid #2a3147;border-radius:12px;padding:10px 12px;font-size:13.5px;color:#c6cfdf}
+.rules b{display:block;color:#fff;font-family:var(--round)}
+.opt{margin:0 0 46px}
+.opt h2{font:800 24px var(--round);margin:0 0 2px}
+.opt h2 span{display:inline-block;background:#fff;color:#12151c;border-radius:8px;padding:0 9px;margin-right:8px}
+.opt .sub{color:#a4afc2;margin:0 0 12px}
+.row{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:20px;align-items:start}
+@media(max-width:860px){.row{grid-template-columns:1fr}}
+.notes{font-size:14px;color:#c6cfdf}
+.notes h4{margin:10px 0 2px;font:800 12px var(--round);letter-spacing:1.2px;text-transform:uppercase;color:#8b97ad}
+.notes ul{margin:0;padding-left:18px}
+/* ---------- the mock screen: everything inside is sized in cqw so it scales ---------- */
+.screen{position:relative;aspect-ratio:16/10;border-radius:18px;overflow:hidden;container-type:inline-size;box-shadow:0 20px 60px rgba(0,0,0,.5);font-family:var(--round);user-select:none}
+.screen svg{position:absolute;inset:0;width:100%;height:100%}
+.abs{position:absolute}
+.pill{display:flex;align-items:center;gap:1cqw;border-radius:99cqw;padding:.8cqw 1.8cqw;font-weight:800;font-size:2.2cqw;white-space:nowrap}
+.dot{width:2.6cqw;height:2.6cqw;border-radius:50%;display:inline-block;flex:none}
+.rb{display:grid;place-items:center;border-radius:50%;width:7cqw;height:7cqw;font-size:3.2cqw}
+.goal{left:50%;transform:translateX(-50%);top:2.2cqw;font-size:2.1cqw;font-weight:800;padding:1cqw 2.4cqw;border-radius:99cqw;display:flex;gap:1.2cqw;align-items:center;white-space:nowrap}
+.goal small{font-weight:600;opacity:.75;font-size:1.7cqw}
+.tap{font-size:1.8cqw;font-weight:800;padding:.5cqw 1.5cqw;border-radius:99cqw;white-space:nowrap;transform:translate(-50%,-100%)}
+.tap::after{content:"";position:absolute;left:50%;bottom:-1cqw;transform:translateX(-50%);border:1cqw solid transparent;border-top-color:inherit;border-bottom:0}
+.card{border-radius:2cqw;padding:1.2cqw 1.6cqw;font-size:1.7cqw;line-height:1.3}
+.card b{font-size:2cqw;display:block}
+.buy{margin-top:.8cqw;display:inline-block;border-radius:99cqw;padding:.5cqw 1.8cqw;font-weight:800;font-size:1.8cqw}
+
+/* A — Petri Pop */
+.A{background:radial-gradient(circle at 50% 45%,#d9fbe8,#a7ecd0 70%,#8fdcc0)}
+.A .pill{background:#fff;color:#263238;border:.45cqw solid #263238;box-shadow:0 .6cqw 0 #263238}
+.A .goal{background:#ffd54a;color:#263238;border:.45cqw solid #263238;box-shadow:0 .6cqw 0 #263238}
+.A .rb{background:#ff7a59;color:#fff;border:.45cqw solid #263238;box-shadow:0 .7cqw 0 #263238}
+.A .rb.alt{background:#5b8def}.A .rb.alt2{background:#fff;color:#263238}
+.A .tap{background:#263238;color:#fff;border-top-color:#263238}
+.A .card{background:#fff;color:#263238;border:.45cqw solid #263238;box-shadow:0 .7cqw 0 #263238}
+.A .buy{background:#3ecf8e;color:#0b2b1c;border:.35cqw solid #263238}
+/* B — Night Lab, decluttered */
+.B{background:radial-gradient(circle at 50% 45%,#14304a,#08111d 75%)}
+.B .pill{background:rgba(10,20,36,.72);border:.15cqw solid rgba(255,255,255,.16);backdrop-filter:blur(6px);color:#fff}
+.B .goal{background:rgba(10,20,36,.8);border:.2cqw solid #5eead4;color:#fff;box-shadow:0 0 3cqw -1cqw #5eead4}
+.B .rb{background:rgba(10,20,36,.8);border:.2cqw solid rgba(255,255,255,.2);color:#fff}
+.B .rb.main{background:linear-gradient(135deg,#5eead4,#38bdf8);color:#06131c;border:0;box-shadow:0 0 3cqw -0.5cqw #5eead4}
+.B .tap{background:#ffe14d;color:#1a1400;border-top-color:#ffe14d}
+.B .card{background:rgba(10,20,36,.82);border:.15cqw solid rgba(255,255,255,.16);color:#dbe6f6;backdrop-filter:blur(6px)}
+.B .card.on{border-color:#5eead4;box-shadow:0 0 3cqw -1cqw #5eead4}
+.B .card i{color:#5eead4;font-weight:800}
+.B .buy{background:#5eead4;color:#06131c}
+/* C — Field Notebook */
+.C{background:#f6efe0;background-image:linear-gradient(rgba(60,90,140,.10) 1px,transparent 1px),linear-gradient(90deg,rgba(60,90,140,.10) 1px,transparent 1px);background-size:3.2cqw 3.2cqw;font-family:"Bradley Hand","Marker Felt","Comic Sans MS",cursive;color:#2b2a33}
+.C .pill{background:#fffdf6;border:.3cqw solid #2b2a33;border-radius:1.2cqw;transform:rotate(-1.5deg)}
+.C .goal{background:#ffe97a;border-radius:.6cqw;box-shadow:.5cqw .8cqw 0 rgba(0,0,0,.15);transform:translateX(-50%) rotate(1.2deg);color:#2b2a33}
+.C .rb{background:#fffdf6;border:.3cqw solid #2b2a33;color:#2b2a33;border-radius:1.4cqw}
+.C .tap{background:#e4572e;color:#fff;border-top-color:#e4572e;border-radius:.8cqw;transform:translate(-50%,-100%) rotate(-3deg)}
+.C .card{background:#fffdf6;border:.3cqw solid #2b2a33;border-radius:.8cqw;box-shadow:.5cqw .7cqw 0 rgba(0,0,0,.14)}
+.C .buy{background:#2b2a33;color:#fff;border-radius:.6cqw}
+.C .anno{font-size:1.9cqw;color:#3b5b92}
+/* D — Tiny Factory */
+.D{background:linear-gradient(180deg,#3a4fa3,#27336e)}
+.D .pill{background:#1c2452;color:#fff;border:.3cqw solid #ffd54a}
+.D .goal{background:#fff;color:#1c2452}
+.D .rb{background:#ffd54a;color:#1c2452;border-radius:1.6cqw;box-shadow:0 .6cqw 0 #b9901c}
+.D .st{background:#fff;color:#1c2452;border-radius:1.4cqw;padding:.6cqw 1cqw;font-size:1.5cqw;font-weight:800;box-shadow:0 .5cqw 0 rgba(0,0,0,.25);transform:translate(-50%,0);white-space:nowrap;text-align:center}
+.D .st u{display:block;height:.8cqw;background:#dfe5fb;border-radius:9cqw;margin:.4cqw 0 0;overflow:hidden;text-decoration:none}
+.D .st u i{display:block;height:100%;background:#3ecf8e}
+.D .st em{position:absolute;right:-1.4cqw;top:-1.4cqw;background:#3ecf8e;color:#fff;border-radius:50%;width:3cqw;height:3cqw;display:grid;place-items:center;font-style:normal;font-size:1.8cqw;border:.3cqw solid #fff}
+.D .st.lock{opacity:.55}
+.D .bar{left:0;right:0;bottom:0;background:#1c2452;padding:1.2cqw 2cqw;display:flex;align-items:center;gap:1.6cqw;color:#fff;font-size:1.9cqw}
+.D .bar .buy{margin:0;margin-left:auto;background:#3ecf8e;color:#0b2b1c;font-size:2.2cqw;padding:.9cqw 2.6cqw;box-shadow:0 .6cqw 0 #1f8f5c}
+footer{color:#8b97ad;font-size:13px;border-top:1px solid #2a3147;padding-top:14px}
+footer a{color:#9cc4ff}
+</style></head><body><main>
+<h1>Cellworks — four ways it could look</h1>
+<p class="lead">Same game, same biology, same true-to-scale cell. What changes is how much interface sits on top of it and what mood it has. Each picture is a mock-up of the yeast level a few seconds in, at the step “click the transporter”.</p>
+
+<ul class="rules">
+  <li><b>The cell is the screen</b>No permanent side panels. The canvas fills everything; panels slide in only when asked.</li>
+  <li><b>One thing to do</b>A single goal line at the top, one clearly marked thing to tap. The step list moves into a menu.</li>
+  <li><b>Few numbers</b>ATP is the big counter. Other resources become small gauges, shown when they matter.</li>
+  <li><b>Upgrades where you look</b>Tap a machine to get its upgrade button right there, instead of hunting in a list.</li>
+  <li><b>Learning on demand</b>The biology text stays, behind an “i” on each machine and the codex — not always on screen.</li>
+  <li><b>Thumb zone</b>Main buttons sit in the bottom corners, so it plays one-handed on a phone.</li>
+</ul>
+
+<section class="opt"><h2><span>A</span>Petri Pop</h2><p class="sub">Bright cartoon. Thick outlines, chunky buttons, feels like a casual mobile game.</p>
+<div class="row"><div class="screen A" id="sA"></div><div class="notes">
+<h4>Feel</h4><ul><li>Playful, light, instantly “a game”. Most approachable for non-biologists.</li></ul>
+<h4>What you'd see</h4><ul><li>Flat colours with dark outlines; machines bounce when ready; ATP pops out as coins.</li><li>Tap a machine → a small card with what it is and an Upgrade button.</li><li>Three round buttons: genes, codex, speed.</li></ul>
+<h4>Trade-off</h4><ul><li>Furthest from how a micrograph looks. Organelle shapes and scale stay correct, but it reads as a cartoon.</li></ul></div></div></section>
+
+<section class="opt"><h2><span>B</span>Night Lab, decluttered</h2><p class="sub">The current glowing-microscope look, with the dashboard removed.</p>
+<div class="row"><div class="screen B" id="sB"></div><div class="notes">
+<h4>Feel</h4><ul><li>Atmospheric and a bit sci-fi. Keeps what already looks good, drops the clutter.</li></ul>
+<h4>What you'd see</h4><ul><li>Full-screen cell, floating glass chips for ATP and the goal.</li><li>Genes as a short row of cards along the bottom: only what you can buy next, the rest behind “more”.</li><li>Info appears as a small card next to what you tapped.</li></ul>
+<h4>Trade-off</h4><ul><li>Smallest change and lowest risk, but also the least new “fun” — it is still a serious-looking game.</li></ul></div></div></section>
+
+<section class="opt"><h2><span>C</span>Field Notebook</h2><p class="sub">A biologist's sketchbook come alive. Paper, ink, hand-written labels.</p>
+<div class="row"><div class="screen C" id="sC"></div><div class="notes">
+<h4>Feel</h4><ul><li>Warm, charming, clearly about learning. Looks like a textbook drawing you can play with.</li></ul>
+<h4>What you'd see</h4><ul><li>Cream graph paper, ink outlines with watercolour fills, labels with little leader lines.</li><li>The goal is a sticky note; upgrades are index cards; the codex is the notebook itself.</li></ul>
+<h4>Trade-off</h4><ul><li>Calmer, less “arcade”. Hand-written fonts differ between devices, so I'd bundle one for consistency.</li></ul></div></div></section>
+
+<section class="opt"><h2><span>D</span>Tiny Factory</h2><p class="sub">Closest to the food-truck games: every machine is a labelled workstation with its own level and progress bar.</p>
+<div class="row"><div class="screen D" id="sD"></div><div class="notes">
+<h4>Feel</h4><ul><li>Reads as a tycoon game at a glance. Very easy to grasp what to do next.</li></ul>
+<h4>What you'd see</h4><ul><li>A tag on each machine: name, level, progress bar, and a green arrow when you can afford its upgrade.</li><li>A bottom bar always offering the best next purchase with one big Buy button.</li></ul>
+<h4>Trade-off</h4><ul><li>The tags cover part of the cell, so it is the busiest of the four on screen — simpler to play, less calm to look at.</li></ul></div></div></section>
+
+<footer>These are static mock-ups, not the running game. Styles can be mixed: for example B's look with D's per-machine tags, or A's buttons on C's paper.<br>
+Background reading: <a href="https://dev.epicgames.com/documentation/fortnite/designing-for-mobile-in-fortnite">Epic — designing for mobile (HUD limits, tycoon HUDs, thumb zone)</a> · <a href="https://unity.com/blog/video-game-ui-ux-basics">Unity — game UI/UX basics (diegetic vs overlay UI)</a> · <a href="https://respawn.outlookindia.com/gaming/gaming-guides/ui-and-ux-in-games-building-menus-huds-and-feedback-systems">Outlook Respawn — hierarchy, progressive disclosure, “juice”</a></footer>
+</main>
+<script>
+/* one schematic yeast cell, drawn in four styles */
+function cell(o){
+  const ol=o.ol?`stroke="${o.ol}" stroke-width="${o.w}" stroke-linejoin="round" stroke-linecap="round"`:'';
+  const f=o.glow?'filter="url(#g)"':'';
+  const dots=n=>{let s='';for(let i=0;i<n;i++){const x=(i*137+40)%640,y=(i*89+23)%400;if(Math.hypot(x-300,y-205)<150)continue;s+=`<polygon points="${[0,1,2,3,4,5].map(k=>(x+5*Math.cos(k*1.047)).toFixed(1)+','+(y+5*Math.sin(k*1.047)).toFixed(1)).join(' ')}" fill="${o.glc}" opacity="${o.glcA||.8}" ${o.ol&&o.w>2?`stroke="${o.ol}" stroke-width="1.2"`:''}/>`}return s};
+  return `<svg viewBox="0 0 640 400" preserveAspectRatio="xMidYMid slice"><defs><filter id="g"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <radialGradient id="cy${o.id}" cx="40%" cy="35%"><stop offset="0" stop-color="${o.cy1}"/><stop offset="1" stop-color="${o.cy2}"/></radialGradient></defs>
+  ${dots(34)}
+  <circle cx="300" cy="205" r="138" fill="${o.wall}" ${o.ol?`stroke="${o.ol}" stroke-width="${o.w}"`:''} ${f}/>
+  <circle cx="300" cy="205" r="127" fill="url(#cy${o.id})" stroke="${o.pm}" stroke-width="${o.pmw||5}"/>
+  <path d="M212 150 A105 105 0 0 1 305 102" fill="none" stroke="${o.ol||o.mito2}" stroke-width="${24+(o.ol?o.w*2:0)}" stroke-linecap="round"/>
+  <path d="M212 150 A105 105 0 0 1 305 102" fill="none" stroke="${o.mito}" stroke-width="24" stroke-linecap="round"/>
+  <path d="M225 138 l10 12 M245 121 l8 13 M268 110 l5 14 M290 104 l2 15" stroke="${o.mito2}" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="340" cy="165" r="50" fill="${o.nuc}" ${ol||`stroke="${o.nucS}" stroke-width="3"`}/>
+  <path d="M366 122 a50 50 0 0 1 22 40 a34 34 0 0 1 -30 -32z" fill="${o.nucl}"/>
+  <path d="M316 160 q8 -14 18 -2 M328 182 q12 -8 20 4 M346 150 q10 4 6 14 M318 176 q-2 10 8 12" fill="none" stroke="${o.chr}" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="318" cy="268" r="42" fill="${o.vac}" ${ol||`stroke="${o.vacS}" stroke-width="3"`}/>
+  <path d="M398 232 q14 -6 22 6 M392 252 q14 -4 22 8 M404 272 q10 -4 16 6" fill="none" stroke="${o.golgi}" stroke-width="6" stroke-linecap="round"/>
+  <path d="M352 96 A116 116 0 0 1 410 150" fill="none" stroke="${o.er}" stroke-width="6" stroke-linecap="round"/>
+  <g ${ol}><ellipse cx="262" cy="232" rx="13" ry="10" fill="${o.rb}"/><ellipse cx="262" cy="243" rx="11" ry="6" fill="${o.rb2}"/></g>
+  <g>${[0,1,2,3,4,5,6,7].map(i=>`<ellipse cx="${205+i*11}" cy="${200-i*3}" rx="4.5" ry="6.5" fill="${i<2?o.e1:i>5?o.e3:o.e2}" ${o.ol?`stroke="${o.ol}" stroke-width="${Math.min(2,o.w)}"`:''}/>`).join('')}</g>
+  <g ${ol}><rect x="158" y="190" width="30" height="11" rx="5.5" fill="${o.hxt}"/><rect x="158" y="205" width="30" height="11" rx="5.5" fill="${o.hxt}"/></g>
+  <g ${ol}><circle cx="232" cy="286" r="11" fill="${o.ferm}"/><circle cx="250" cy="290" r="11" fill="${o.ferm2}"/></g>
+  ${o.ring?`<circle cx="173" cy="203" r="30" fill="none" stroke="${o.ring}" stroke-width="4" ${o.dash?'stroke-dasharray="7 6"':''}/>`:''}
+  ${o.extra||''}</svg>`;
+}
+const P={
+ A:{id:'A',ol:'#263238',w:4.5,wall:'#ffe9a8',pm:'#f6b93b',pmw:6,cy1:'#8be0ff',cy2:'#56c6f0',mito:'#ff7a59',mito2:'#ffd0c2',nuc:'#9b7bff',nucl:'#7a5cf0',chr:'#ffd1f0',vac:'#b9f0ff',golgi:'#ffb020',er:'#3ecf8e',rb:'#ffe2b0',rb2:'#e9b872',e1:'#ff9f43',e2:'#3ecf8e',e3:'#ffd54a',hxt:'#3ecf8e',ferm:'#c79bff',ferm2:'#a78bfa',glc:'#2fbf71',glcA:1,ring:'#263238',dash:true},
+ B:{id:'B',glow:true,wall:'rgba(214,178,116,.55)',pm:'#f2d58a',cy1:'#235a6e',cy2:'#143a48',mito:'#9a3f2a',mito2:'#ffab7a',nuc:'#3a2f78',nucS:'#b3a6f5',nucl:'#6a58d0',chr:'#ff9ecf',vac:'rgba(80,160,200,.6)',vacS:'#8ad8f5',golgi:'#e0b040',er:'#4fd6b4',rb:'#d9c7a3',rb2:'#b79b6b',e1:'#e59866',e2:'#58b98a',e3:'#ffe14d',hxt:'#58d68d',ferm:'#c79bff',ferm2:'#9b8cff',glc:'#7CFC8A',ring:'#ffe14d'},
+ C:{id:'C',ol:'#2b2a33',w:2.6,wall:'#f3e2b8',pm:'#c9a24a',pmw:3,cy1:'#d7ecf2',cy2:'#b9dbe6',mito:'#e8a38c',mito2:'#a8452c',nuc:'#c9bdf0',nucl:'#a595e0',chr:'#8a3a66',vac:'#e6f4fa',golgi:'#d39a1e',er:'#3f9d83',rb:'#ecd9b0',rb2:'#cdb07a',e1:'#e39a55',e2:'#7fbf9a',e3:'#e8c95a',hxt:'#7fbf9a',ferm:'#c8b4ec',ferm2:'#b09ae0',glc:'#4f9d5d',glcA:.7,ring:'#e4572e',dash:true,
+   extra:`<g fill="none" stroke="#3b5b92" stroke-width="1.6"><path d="M395 150 l70 -40"/><path d="M360 275 l96 34"/><path d="M270 105 l-70 -52"/></g>`},
+ D:{id:'D',ol:'#1c2452',w:3,wall:'#ffe6a3',pm:'#f6b93b',cy1:'#bfe6ff',cy2:'#8fcdf5',mito:'#ff8a65',mito2:'#ffd9cc',nuc:'#a48bff',nucl:'#8168f0',chr:'#fff',vac:'#e3f6ff',golgi:'#ffb020',er:'#3ecf8e',rb:'#ffe2b0',rb2:'#e9b872',e1:'#ff9f43',e2:'#3ecf8e',e3:'#ffd54a',hxt:'#3ecf8e',ferm:'#c79bff',ferm2:'#a78bfa',glc:'#9ef0b8',glcA:.9},
+};
+const at=(x,y)=>`left:${x/6.4}%;top:${y/4}%`;
+document.getElementById('sA').innerHTML=cell(P.A)+`
+ <div class="abs pill" style="left:2.5cqw;top:2.2cqw"><span class="dot" style="background:#ffd54a;border:.35cqw solid #263238"></span>16</div>
+ <div class="abs goal">Let some sugar in! <small>1 / 15</small></div>
+ <div class="abs tap" style="${at(173,165)}">Tap!</div>
+ <div class="abs card" style="right:2.5cqw;top:30%;width:25cqw"><b>Hxt1 transporter</b>Lets glucose slide into the cell. No ATP needed.<br><span class="buy">Upgrade · 6</span></div>
+ <div class="abs" style="right:2.5cqw;bottom:2.5cqw;display:flex;gap:1.4cqw"><div class="rb alt2">⏩</div><div class="rb alt">📖</div><div class="rb">🧬</div></div>`;
+document.getElementById('sB').innerHTML=cell(P.B)+`
+ <div class="abs pill" style="left:2.5cqw;top:2.2cqw"><span class="dot" style="background:#ffe14d;box-shadow:0 0 1.5cqw #ffe14d"></span>16 <span style="opacity:.5;font-weight:600;font-size:1.7cqw">ATP</span></div>
+ <div class="abs goal">Import glucose <small>step 1 of 15</small></div>
+ <div class="abs tap" style="${at(173,165)}">Click here</div>
+ <div class="abs" style="left:2.5cqw;bottom:2.5cqw;display:flex;gap:1.2cqw;align-items:flex-end">
+   <div class="card on" style="width:19cqw"><i>PFK1·TDH3</i><b>Glycolysis runs itself</b><span class="buy">7 ATP</span></div>
+   <div class="card" style="width:19cqw"><i>PDC1·ADH1</i><b>Auto-ferment</b><span style="opacity:.6">6 ATP</span></div>
+   <div class="card" style="width:9cqw;text-align:center;opacity:.8">more<br>genes ›</div></div>
+ <div class="abs" style="right:2.5cqw;bottom:2.5cqw;display:flex;gap:1.2cqw"><div class="rb">⏩</div><div class="rb">📖</div><div class="rb main">🧬</div></div>`;
+document.getElementById('sC').innerHTML=cell(P.C)+`
+ <div class="abs pill" style="left:2.5cqw;top:2.4cqw">ATP: 16</div>
+ <div class="abs goal">① let glucose in →</div>
+ <div class="abs tap" style="${at(173,168)}">tap me</div>
+ <div class="abs anno" style="${at(470,95)}">nucleus<br><span style="font-size:1.4cqw">16 chromosomes</span></div>
+ <div class="abs anno" style="${at(462,300)}">vacuole</div>
+ <div class="abs anno" style="${at(120,36)}">mitochondrion</div>
+ <div class="abs card" style="left:2.5cqw;bottom:2.5cqw;width:24cqw;transform:rotate(-1.5deg)"><b>Hxt1</b>a sugar door. no energy needed!<br><span class="buy">more of these · 6</span></div>
+ <div class="abs" style="right:2.5cqw;bottom:2.5cqw;display:flex;gap:1.2cqw"><div class="rb">▶▶</div><div class="rb">📓</div><div class="rb">🧬</div></div>`;
+document.getElementById('sD').innerHTML=cell(P.D)+`
+ <div class="abs pill" style="left:2.5cqw;top:2.2cqw"><span class="dot" style="background:#ffd54a"></span>16 ATP</div>
+ <div class="abs goal">Tap Hxt1 to import glucose <small>1/15</small></div>
+ <div class="abs st" style="${at(120,225)}">Hxt1 · Lv 1<u><i style="width:0"></i></u><em>↑</em></div>
+ <div class="abs st" style="${at(245,150)}">Glycolysis · Lv 1<u><i style="width:55%"></i></u></div>
+ <div class="abs st" style="${at(215,318)}">Ferment · Lv 1<u><i style="width:20%"></i></u></div>
+ <div class="abs st" style="${at(300,215)}">Ribosome · Lv 1<u><i style="width:0"></i></u></div>
+ <div class="abs st lock" style="${at(262,56)}">Mitochondrion 🔒</div>
+ <div class="abs" style="right:2.5cqw;top:2.2cqw;display:flex;gap:1.2cqw"><div class="rb">⏩</div><div class="rb">📖</div></div>
+ <div class="abs bar"><span>🧬</span><span><b>Next:</b> Glycolytic enzymes — glycolysis runs by itself</span><span class="buy">Buy · 7</span></div>`;
+</script></body></html>
