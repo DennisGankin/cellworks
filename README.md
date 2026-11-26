@@ -10,7 +10,7 @@ Open `index.html` in a browser (no build step, no dependencies), or serve the fo
 python3 -m http.server 8765
 ```
 
-then visit <http://localhost:8765>. Add `?unlock` to the URL to open all levels.
+then visit <http://localhost:8765>.
 
 ## Levels
 

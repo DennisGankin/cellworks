@@ -301,7 +301,7 @@ class Game {
   learn(id) {
     const d = CG.save.data; if (d.codex[id]) return; const e = CG.codexEntry(id); if (!e) return;
     d.codex[id] = true; CG.save.store();
-    this.toast('📖 New codex entry: <b>' + e.title + '</b>', 'codex', () => CG.openCodex(id));
+    this.toast('📓 New note: <b>' + e.title + '</b>', 'codex', () => CG.openCodex(id));
   }
   modal(o) {
     this._modal = true;
@@ -771,9 +771,9 @@ CG.openCodex = function (openId) {
     for (const e of l.codex) { const k = known[e.id]; if (k && !first) first = e.id; nav += `<a class="${k ? '' : 'lock'}" data-id="${k ? e.id : ''}">${k ? e.title : '??? (not yet discovered)'}</a>`; }
   }
   if (g) g._modal = true;
-  const box = CG.modal({ title: '📖 Codex', lead: 'What you have discovered so far. Entries unlock as you play.', html: `<div class="cx-list"><div class="cx-nav">${nav}</div><div class="cx-body"></div></div>`, buttons: [{ label: 'Close', primary: true }] },
+  const box = CG.modal({ title: '📓 Notes', lead: 'What you have discovered so far. New notes are added as you play.', html: `<div class="cx-list"><div class="cx-nav">${nav}</div><div class="cx-body"></div></div>`, buttons: [{ label: 'Close', primary: true }] },
     () => { if (g) { g._modal = false; g._last = performance.now(); } });
-  const show = id => { const e = CG.codexEntry(id); box.querySelector('.cx-body').innerHTML = e ? `<h3 style="margin-top:0">${e.title}</h3>${e.html}` : '<p>Play a level to start filling the codex.</p>'; box.querySelectorAll('.cx-nav a').forEach(a => a.classList.toggle('on', a.dataset.id === id)); };
+  const show = id => { const e = CG.codexEntry(id); box.querySelector('.cx-body').innerHTML = e ? `<h3 style="margin-top:0">${e.title}</h3>${e.html}` : '<p>Play a level to start filling your notes.</p>'; box.querySelectorAll('.cx-nav a').forEach(a => a.classList.toggle('on', a.dataset.id === id)); };
   box.querySelector('.cx-nav').onclick = e => { const a = e.target.closest('a'); if (a && a.dataset.id) show(a.dataset.id); };
   show(first);
 };
@@ -783,7 +783,7 @@ CG.showMenu = function () {
   const box = $('#level-cards'); box.innerHTML = '';
   const d = CG.save.data;
   CG.levels.forEach((l, i) => {
-    const locked = !d.unlockAll && i > 0 && !d.done[CG.levels[i - 1].id];
+    const locked = false;   // every level is always open
     const c = el('div', 'card' + (locked ? ' locked' : ''), `<div class="art">${(CG.art && CG.art[l.id]) || ''}</div><div class="num">Level ${i + 1}</div><h2>${l.title}</h2><div class="org">${l.organism || ''}</div><p>${l.blurb || ''}</p><div class="learn">${l.learn || ''}</div><button class="go">${locked ? '🔒 Finish level ' + i + ' first' : 'Play'}</button>${d.done[l.id] ? '<div class="done">✔ completed</div>' : ''}`);
     c.style.setProperty('--c', l.color || '#5eead4');
     c.querySelector('.go').onclick = () => { if (!locked) CG.start(l.id); };
@@ -798,13 +798,11 @@ CG.start = function (id) {
 };
 CG.boot = function () {
   CG.save.load(); CG.setTab('');
-  if (/[?&]unlock/.test(location.search)) CG.save.data.unlockAll = true;
   $('#btn-menu').onclick = () => { const g = CG.game; if (!g || g.over) return CG.showMenu(); g._modal = true; CG.modal({ title: 'Leave this level?', html: '<p>Progress in the current level will be lost.</p>', buttons: [{ label: 'Stay' }, { label: 'Back to menu', primary: true, fn: () => CG.showMenu() }] }, () => { g._modal = false; g._last = performance.now(); }); };
   $('#btn-codex').onclick = () => CG.openCodex(); $('#btn-codex-menu').onclick = () => CG.openCodex();
   const mute = $('#btn-mute'); const setM = () => mute.textContent = CG.save.data.muted ? '🔇' : '🔊'; setM();
   mute.onclick = () => { CG.save.data.muted = !CG.save.data.muted; CG.save.store(); setM(); };
-  $('#btn-unlock').onclick = () => { CG.save.data.unlockAll = true; CG.save.store(); CG.showMenu(); };
-  $('#btn-reset').onclick = () => { if (confirm('Erase completed levels and codex entries?')) { CG.save.data = { done: {}, codex: {}, muted: false, unlockAll: false }; CG.save.store(); CG.showMenu(); } };
+  $('#btn-reset').onclick = () => { if (confirm('Erase completed levels and notes?')) { CG.save.data = { done: {}, codex: {}, muted: false, unlockAll: false }; CG.save.store(); CG.showMenu(); } };
   window.addEventListener('resize', () => CG.game && CG.game.resize());
   CG.showMenu();
   const m = /[?&]level=(\w+)/.exec(location.search); if (m) CG.start(m[1]);

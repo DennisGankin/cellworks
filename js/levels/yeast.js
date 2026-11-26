@@ -298,7 +298,7 @@ CG.registerLevel({
     <li>Expressing a gene marked <b>⚙ makes it automatic</b> turns a machine's dot into a green gear: it then runs by itself, slowly, and <b>each tap hurries it</b>.</li>
     <li><b>ATP</b> is your money. You earn it by breaking down glucose and spend it on everything else.</li>
     <li>Open the <b>Genome</b> panel to express genes: more copies of a protein make a step run by itself.</li>
-    <li>Click anything to read what it really is. The 📖 codex collects what you learn.</li></ul>
+    <li>Click anything to read what it really is. Your 📓 notes collect what you learn.</li></ul>
     <p style="color:#93a4bf;font-size:13px">One token ≈ a few million real molecules, and a real cycle takes ~90 minutes instead of a few. Stoichiometry (ATP per glucose, ATP per amino acid, NADH balance) is kept real.</p>`,
 
   phase() {

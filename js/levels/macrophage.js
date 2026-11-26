@@ -645,7 +645,7 @@ CG.registerLevel({
     <li><b>✋ Hand-run stations</b> need a tap for every run — the yellow <b>!</b> shows which are ready. Run a station by hand a few times and the gene that automates it unlocks.</li>
     <li><b>⚙ Automatic stations</b> then keep working by themselves, but slowly. <b>Tap them to hurry.</b></li>
     <li>Watch <b>inflammation</b>: a little calls in help, too much floods the lung.</li>
-    <li>Click anything — including bacteria and other cells — to read what it really is. The 📖 codex collects what you learn.</li></ul>
+    <li>Click anything — including bacteria and other cells — to read what it really is. Your 📓 notes collect what you learn.</li></ul>
     <p style="color:#93a4bf;font-size:13px">1 second ≈ 1 minute of infection; single steps inside the cell (a few minutes each in reality) are compressed further. Bacteria swim and blood flows much more slowly than in life so you can follow them.</p>`,
 
   phase() {
