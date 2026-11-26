@@ -49,6 +49,11 @@
      g.modal({title,html,buttons:[{label,primary,fn}]})    pauses the game while open
      g.win({title,html,stats:[[value,label]]})             level complete
      g.select(station)         show a station in the tap card / info drawer
+     station.mode(st,g)        optional -> 'hand' | 'auto': shown on the tag as ✋ (needs a tap per run) or ⚙ (runs by itself; a tap hurries it)
+     station.why(st,g)         optional -> short reason a tap would do nothing right now ("needs 2 ATP", "working…"); shown by the
+                               engine next to a guided target that is not ready, and as the answer when a tap had no effect
+     g.tap(station)            what a click does: ripple, select, onClick, and a fallback answer (g.lastTap = {id,effect,msg})
+     station.canHurry(st,g)    optional -> true while a tap would speed an automatic machine up (used by the test bot)
      station.upgrade = shopId  links a machine to its shop item: the machine gets a tag "name · Lv n" with a progress bar and a green ↑
                                when affordable, and its tap card gets an Upgrade button
      g.safe {top,bottom}       px of the canvas covered by the floating HUD (goal chip on top, purchase bar at the bottom)
@@ -263,6 +268,22 @@ class Game {
   get cy() { return this.safe.top + (this.H - this.safe.top - this.safe.bottom) / 2; }      // screen y of the camera centre
   w2s(x, y) { return [(x - this.cam.x) * this.scale + this.W / 2, (y - this.cam.y) * this.scale + this.cy]; }
   s2w(sx, sy) { return [(sx - this.W / 2) / this.scale + this.cam.x, (sy - this.cy) / this.scale + this.cam.y]; }
+  /* A tap on a machine ALWAYS answers: ripple + squash, then the machine's own response; if the machine showed nothing
+     (no float text, effect, molecule or resource change) the engine says why (station.why) or that nothing is needed. */
+  tap(st) {
+    CG.sfx('click'); this.select(st); st._tapT = performance.now();
+    this.ring(st.x, st.y, '#fff', Math.max(st.r * .6, 8 * this.px), Math.max(st.r, 14 * this.px) + 12 * this.px, .32);
+    this.lastTap = { id: st.id, effect: true, msg: '' };
+    if (!st.onClick || this.over) return;
+    const flat = (o, d) => { let r = ''; for (const k in o) { const v = o[k], t = typeof v; if (t === 'number') r += k + (Math.round(v * 100) / 100) + ','; else if (t === 'string' || t === 'boolean') r += k + v + ','; else if (v && t === 'object' && d < 2 && !Array.isArray(v) && !(v.x !== undefined && v.update)) r += flat(v, d + 1); else if (Array.isArray(v)) r += k + v.length + ','; } return r; };
+    const snap = () => flat(this.S, 0) + '|' + this.floats.length + '|' + this.fx.length + '|' + this.tokens.length + '|' + this.res.order.map(k => this.res.d[k].v.toFixed(3)).join(',') + '|' + (st.jobs ? st.jobs.length : '') + '|' + this.shop.items.map(i => i.level + i.pending).join('');
+    const a = snap(); st.onClick(st, this);
+    if (snap() === a) {
+      const why = (st.why && st.why(st, this)) || (st.mode && st.mode(st, this) === 'auto' ? 'runs by itself' : st.ready && !st.ready(st, this) ? 'not ready yet' : '');
+      this.lastTap = { id: st.id, effect: false, msg: why };
+      if (why) this.floatText(st.x, st.y - Math.max(st.r, 14 * this.px) - 6 * this.px, why, '#ff8a80');
+    }
+  }
   focus(x, y, z) { this.camTo = { x, y, z: z || this.cam.z }; }
   select(st) { this.sel = st; this._renderInspector(); if (st && st.id) { this._popSt = st; this._popSig = null; this._popT = 9; this._fillPop(); } }
   hint(html, target) { this._hintAuto = false; this._hint = html || ''; this._dirtyObj = true; this.hintTarget = target || null; }
@@ -336,6 +357,16 @@ class Game {
     this.fx = this.fx.filter(f => f.t < f.dur);
     for (const f of this.floats) f.t += dt;
     this.floats = this.floats.filter(f => f.t < 1.3);
+    for (const st of this.stations) {            // notice the moment a machine switches from hand-run to automatic
+      if (!st.mode) continue; const m = st.hidden ? st._m : st.mode(st, this);
+      if (st._m === 'hand' && m === 'auto' && !this.over) {
+        st._autoUntil = performance.now() + 7000; CG.sfx('win'); this.burst(st.x, st.y, '#3ecf8e', 18, 1.2 * Math.max(st.r, .2) * 3);
+        const nm = st.short || st.name;
+        this.toast(this._autoSeen ? `⚙ <b>${nm}</b> now runs by itself.` : `⚙ <b>${nm}</b> now runs by itself — slowly. You no longer need to tap it for every run, but <b>each tap hurries it</b>.`, 'good');
+        this._autoSeen = true;
+      }
+      st._m = m;
+    }
     if (!this.over) this.obj.update();
   }
 
@@ -345,7 +376,7 @@ class Game {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     if (lv.bg) lv.bg(ctx, g, W, H);
     else { const gr = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * .7); gr.addColorStop(0, '#d9fbe8'); gr.addColorStop(.7, '#a7ecd0'); gr.addColorStop(1, '#8fdcc0'); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H); }
-    const sc = this.scale; this.px = 1 / sc; CG.D.px = this.px; CG.D.t = this.t;
+    const sc = this.scale; this.px = 1 / sc; const nowMs = performance.now(); CG.D.px = this.px; CG.D.t = this.t;
     this.labels.length = 0;
     ctx.save(); ctx.translate(W / 2, this.cy); ctx.scale(sc, sc); ctx.translate(-this.cam.x, -this.cam.y);
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -368,8 +399,11 @@ class Game {
 
     /* screen-space overlays (cartoon style: ink outlines, white tags) */
     const T = performance.now() / 1000, INK = CG.INK, phone = W < 560;
-    const tgt = !this.over && this.hintTarget && this.stById[this.hintTarget] && !this.stById[this.hintTarget].hidden ? this.stById[this.hintTarget] : null;
+    let tgt = !this.over && this.hintTarget && this.stById[this.hintTarget] && !this.stById[this.hintTarget].hidden ? this.stById[this.hintTarget] : null;
+    if (tgt && tgt.mode && tgt.mode(tgt, g) === 'auto') tgt = null;                 // already runs by itself: nothing to point at
+    const tgtWait = tgt && tgt.ready && !tgt.ready(tgt, g);                         // a tap would not work yet: say why instead of "Click!"
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    const late = [];
     for (const st of this.stations) {
       if (st.hidden) continue;
       const [sx, sy] = this.w2s(st.x, st.y), rr = Math.max(st.r * sc, 14);
@@ -381,12 +415,21 @@ class Game {
         ctx.strokeStyle = st.ringColor || '#3ecf8e'; ctx.beginPath(); ctx.arc(sx, sy, rr + 5, -Math.PI / 2, -Math.PI / 2 + TAU * U.clamp(st.progress, 0, 1)); ctx.stroke();
       }
       if (hov || sel) { ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.setLineDash([5, 5]); ctx.beginPath(); ctx.arc(sx, sy, rr + 10, 0, TAU); ctx.stroke(); ctx.setLineDash([]); }
-      const rdy = !this.over && !tgt && st.ready && st.ready(st, g);      // during a guided step only the target is marked
-      if (rdy) {                                                           // bouncing "!" coin
-        const by = sy - rr - 15 - Math.abs(Math.sin(T * 4 + sx)) * 7;
-        ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(sx, by + 2.5, 11, 0, TAU); ctx.fill();
+      const rdy = !this.over && (!tgt || tgtWait) && st !== tgt && st.ready && st.ready(st, g);   // guided step: only the target is marked (unless it is blocked)
+      if (rdy) {                                 // ready to tap: yellow ring ON the machine + a "!" coin whose tail points at it
+        const pu = (T * 1.3 + sx * .013) % 1, by = sy - rr - 20 - Math.abs(Math.sin(T * 4 + sx)) * 5;
+        ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(sx, sy, rr + 3, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = '#ffd54a'; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.arc(sx, sy, rr + 3, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = `rgba(255,190,20,${.9 * (1 - pu)})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(sx, sy, rr + 4 + pu * 12, 0, TAU); ctx.stroke();
+        ctx.fillStyle = INK; ctx.beginPath(); ctx.moveTo(sx, sy - rr - 2); ctx.lineTo(sx - 7, by + 6); ctx.lineTo(sx + 7, by + 6); ctx.closePath(); ctx.fill();
         ctx.fillStyle = '#ffd54a'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(sx, by, 11, 0, TAU); ctx.fill(); ctx.stroke();
         ctx.fillStyle = INK; ctx.font = '900 14px ' + CG.FONT; ctx.fillText('!', sx, by + 1);
+      }
+      if (st._autoUntil && nowMs < st._autoUntil) {       // just became automatic: green pulse + what that means
+        const k = 1 - (st._autoUntil - nowMs) / 7000, pu = (T * 1.1) % 1;
+        ctx.strokeStyle = `rgba(62,207,142,${1 - pu})`; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(sx, sy, rr + 4 + pu * 26, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = '#3ecf8e'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(sx, sy, rr + 4, 0, TAU); ctx.stroke();
+        late.push({ msg: 'Now automatic — tap to hurry', sx, y: sy - rr - 24, a: Math.min(1, (1 - k) * 4) });
       }
       if (st.badge) {
         const bt = st.badge(st, g);
@@ -400,13 +443,19 @@ class Game {
         const txt = st.short || st.name, ly = sy + rr + (st.labelDy || 13), lx0 = sx + (st.labelDx || 0);   // labelDx/labelDy (px) nudge a tag
         if (up) {                                                         // workstation tag: name · level, progress bar, upgrade arrow
           const next = up.level + up.pending + 1, can = next <= up.max && up.req(g) === true && this.res.has(up.cost(next));
-          const lab = txt + (up.max > 1 ? ' · Lv ' + up.level : up.level ? '' : ' 🔒');
+          const md = st.mode ? st.mode(st, g) : '', lab = (md ? '     ' : '') + txt + (up.max > 1 ? ' · Lv ' + up.level : up.level ? '' : ' 🔒');   // room for the mode chip
           ctx.font = '800 ' + (phone ? 10 : 11) + 'px ' + CG.FONT; const tw = ctx.measureText(lab).width + 16, th = 24, tx = lx0 - tw / 2, ty = ly - 9;
           ctx.fillStyle = INK; ctx.beginPath(); ctx.roundRect(tx, ty + 3, tw, th, 8); ctx.fill();
           ctx.fillStyle = '#fff'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(tx, ty, tw, th, 8); ctx.fill(); ctx.stroke();
           ctx.fillStyle = INK; ctx.fillText(lab, lx0, ty + 9);
           ctx.fillStyle = '#dfe6ee'; ctx.beginPath(); ctx.roundRect(tx + 6, ty + 16.5, tw - 12, 3.5, 2); ctx.fill();
           if (st.progress != null) { ctx.fillStyle = '#3ecf8e'; ctx.beginPath(); ctx.roundRect(tx + 6, ty + 16.5, (tw - 12) * U.clamp(st.progress, 0, 1), 3.5, 2); ctx.fill(); }
+          if (md) {                                   // mode chip: yellow hand = one tap per run, green turning gear = runs by itself (tap hurries)
+            const cx = tx + 13, cy = ty + 9;
+            ctx.fillStyle = md === 'auto' ? '#3ecf8e' : '#ffd54a'; ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(cx, cy, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
+            if (md === 'auto') { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.2; ctx.lineCap = 'butt'; const a0 = T * 2.2; for (let k = 0; k < 6; k++) { const a = a0 + k * TAU / 6; ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * 2.2, cy + Math.sin(a) * 2.2); ctx.lineTo(cx + Math.cos(a) * 5.6, cy + Math.sin(a) * 5.6); ctx.stroke(); } ctx.lineCap = 'round'; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(cx, cy, 2.4, 0, TAU); ctx.fill(); }
+            else { ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(cx, cy, 2.3, 0, TAU); ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(cx, cy, 4.8, 0, TAU); ctx.stroke(); }   // "press" symbol
+          }
           if (can && !tgt) {
             const ax = tx + tw + 1, ay = ty - 1 - Math.abs(Math.sin(T * 3 + sx)) * 2;
             ctx.fillStyle = '#3ecf8e'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ax, ay, 9, 0, TAU); ctx.fill(); ctx.stroke();
@@ -418,6 +467,13 @@ class Game {
           ctx.fillStyle = INK; ctx.fillText(txt, lx0, ly);
         }
       }
+    }
+    for (const m of late) {                       // "now automatic" pills go on top of every tag
+      ctx.globalAlpha = m.a; ctx.font = '800 12px ' + CG.FONT; ctx.textAlign = 'center';
+      const tw = ctx.measureText(m.msg).width + 22, lx = U.clamp(m.sx, tw / 2 + 6, W - tw / 2 - 6), ly = Math.max((this.safe.top || 0) + 16, m.y);
+      ctx.fillStyle = INK; ctx.beginPath(); ctx.roundRect(lx - tw / 2, ly - 10, tw, 26, 13); ctx.fill();
+      ctx.fillStyle = '#3ecf8e'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(lx - tw / 2, ly - 13, tw, 26, 13); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = INK; ctx.fillText(m.msg, lx, ly + 1); ctx.globalAlpha = 1;
     }
     for (const l of this.labels) {
       const [sx, sy] = this.w2s(l.x, l.y);
@@ -434,7 +490,14 @@ class Game {
       ctx.fillStyle = f.color; ctx.fillText(f.text, sx, sy - p * 36);
     }
     ctx.globalAlpha = 1;
-    if (tgt) {                                    // guided step: spotlight + arrow + "Tap!" on the one thing to click
+    if (tgt && tgtWait) {                         // guided target that cannot be tapped yet: grey ring + the reason
+      const [sx, sy] = this.w2s(tgt.x, tgt.y), rr = Math.max(tgt.r * sc, 16) + 8, why = (tgt.why && tgt.why(tgt, g)) || 'not yet…';
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.setLineDash([7, 6]); ctx.beginPath(); ctx.arc(sx, sy, rr, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = '#78909c'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(sx, sy, rr, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+      ctx.font = '800 12px ' + CG.FONT; const tw = ctx.measureText(why).width + 20, lx = U.clamp(sx, tw / 2 + 6, W - tw / 2 - 6), ly = Math.max((this.safe.top || 0) + 16, sy - rr - 18);
+      ctx.fillStyle = '#eceff1'; ctx.strokeStyle = '#78909c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(lx - tw / 2, ly - 12, tw, 24, 12); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#455a64'; ctx.textAlign = 'center'; ctx.fillText(why, lx, ly + 1);
+    } else if (tgt) {                             // guided step: spotlight + arrow + "Tap!" on the one thing to click
       const [sx, sy] = this.w2s(tgt.x, tgt.y), rr = Math.max(tgt.r * sc, 16) + 12, pu = (T * 1.2) % 1, b = Math.abs(Math.sin(T * 4.5)) * 9;
       const on = sx > 20 && sy > 20 && sx < W - 20 && sy < H - 20, word = this.coarse ? 'Tap!' : 'Click!';
       if (on) {
@@ -526,8 +589,8 @@ class Game {
         if (e.type === 'pointercancel') return;
         if (!d || d.moved || g._modal) return;
         const [wx, wy] = g.s2w(d.x, d.y), p = g._pick(wx, wy);
-        if (p && p.tok) { CG.sfx('click'); p.tok.onClick(p.tok, g); }
-        else if (p && p.st) { CG.sfx('click'); g.select(p.st); if (p.st.onClick && !g.over) p.st.onClick(p.st, g); }
+        if (p && p.tok) { CG.sfx('click'); g.ring(p.tok.x, p.tok.y, '#fff', 6 * g.px, 22 * g.px, .3); p.tok.onClick(p.tok, g); }
+        else if (p && p.st) g.tap(p.st);
         else { if (g._popSt) { g._popSt = null; $('#pop').classList.remove('on'); } if (g.level.onClick) g.level.onClick(g, wx, wy); }
       },
       wheel: e => {
@@ -602,6 +665,7 @@ class Game {
       return { it, lvl, max, rq, c, state, hid: !!(it.hidden && it.hidden(g)) };
     });
     const costHtml = c => Object.keys(c).map(k => `<span class="c ${g.res.d[k].v >= c[k] ? '' : 'no'}"><i style="background:${g.res.d[k].color}"></i>${U.compact(c[k])} ${g.res.d[k].short}</span>`).join('');
+    const autoRe = /by (itself|themselves)|automatic|on (its|their) own/i, autos = v => !v.max && autoRe.test(String(descOf(v)).replace(/<[^>]+>/g, ''));
     const descOf = v => typeof v.it.desc === 'function' ? v.it.desc(Math.min(v.it.max, v.lvl + 1), v.it) : v.it.desc;
     if (sig !== this._shopSig) {
       this._shopSig = sig; const sh = $('#shop'); sh.innerHTML = ''; let grp = null;
@@ -609,8 +673,8 @@ class Game {
         const it = v.it; if (v.hid) continue;
         if (it.group !== grp) { grp = it.group; if (grp) sh.appendChild(el('div', 'grp', grp)); }
         const pips = it.max > 1 ? '●'.repeat(it.level) + '◐'.repeat(it.pending) + '○'.repeat(Math.max(0, it.max - v.lvl)) : (it.level ? '●' : it.pending ? '◐' : '○');
-        const cost = v.max ? (it.pending ? '<span>⏳ being made…</span>' : '<span>✓ maxed</span>') : v.rq !== true ? '<span>🔒 ' + v.rq + '</span>' : costHtml(v.c) + (it.pending ? '<span>⏳</span>' : '');
-        const b = el('button', 'gene ' + v.state + (it.pending ? ' busy' : ''), `<div class="g-top"><span class="g-title">${it.title}</span><span class="g-lv">${pips}</span></div><div class="g-name">${it.gene}</div><div class="g-desc">${descOf(v)}</div><div class="g-cost">${cost}</div>`);
+        const cost = v.max ? (it.pending ? '<span>⏳ being expressed…</span>' : '<span>✓ maxed</span>') : v.rq !== true ? '<span>🔒 ' + v.rq + '</span>' : costHtml(v.c) + (it.pending ? '<span>⏳</span>' : '');
+        const b = el('button', 'gene ' + v.state + (it.pending ? ' busy' : ''), `<div class="g-top"><span class="g-title">${it.title}${autos(v) ? ' <em class="gauto">⚙ automates</em>' : ''}</span><span class="g-lv">${pips}</span></div><div class="g-name">${it.gene}</div><div class="g-desc">${descOf(v)}</div><div class="g-cost">${cost}</div>`);
         b.dataset.id = it.id; sh.appendChild(b);
       }
     }
@@ -624,9 +688,9 @@ class Game {
     if (nsig !== this._nextSig) {
       this._nextSig = nsig; this._nextId = nx ? nx.it.id : null;
       if (nx) {
-        ni.innerHTML = `<b>${nx.it.title}</b><span>${descOf(nx).replace(/<[^>]+>/g, '')}</span>`;
+        ni.innerHTML = `<b><small>Express next${autos(nx) ? ' · <em>⚙ makes it automatic</em>' : ''}</small>${nx.it.title}</b><span>${descOf(nx).replace(/<[^>]+>/g, '')}</span>`;
         nb.innerHTML = nx.rq !== true ? '🔒' : costHtml(nx.c); nb.className = nx.state + (nx.it.id === sid ? ' target' : ''); nb.style.display = '';
-      } else { ni.innerHTML = `<b>${view.some(v => v.it.pending) ? 'Being made…' : 'Nothing to buy right now'}</b><span>Keep playing — new upgrades unlock as you go.</span>`; nb.style.display = 'none'; }
+      } else { ni.innerHTML = `<b>${view.some(v => v.it.pending) ? 'Gene being expressed…' : 'No gene to express right now'}</b><span>New genes unlock as the cell needs them. Keep the machines running.</span>`; nb.style.display = 'none'; }
     }
     $('#btn-genes').classList.toggle('ping', open.some(v => v.state === 'ok'));
     /* goal chip + objectives list */
@@ -661,9 +725,9 @@ class Game {
     const up = st.upgrade && this.shop.by[st.upgrade], g = this; let btn = '';
     if (up) {
       const next = up.level + up.pending + 1, rq = next > up.max ? true : up.req(g);
-      if (next > up.max) btn = `<span class="pbuy max">${up.pending ? '⏳ being made' : '✓ max level'}</span>`;
+      if (next > up.max) btn = `<span class="pbuy max">${up.pending ? '⏳ being expressed' : '✓ max level'}</span>`;
       else if (rq !== true) btn = `<span class="pbuy lock">🔒 ${rq}</span>`;
-      else { const c = up.cost(next), ok = this.res.has(c); btn = `<button class="pbuy ${ok ? 'ok' : 'poor'}" data-buy="${up.id}">${up.level ? 'Upgrade' : 'Unlock'} · ${Object.keys(c).map(k => U.compact(c[k]) + ' ' + g.res.d[k].short).join(' + ')}</button>`; }
+      else { const c = up.cost(next), ok = this.res.has(c); btn = `<button class="pbuy ${ok ? 'ok' : 'poor'}" data-buy="${up.id}">${/by (itself|themselves)|automatic|on (its|their) own/i.test(String(typeof up.desc === 'function' ? up.desc(next, up) : up.desc).replace(/<[^>]+>/g, '')) ? '⚙ Make automatic' : up.level ? 'Express more' : 'Express'} · ${Object.keys(c).map(k => U.compact(c[k]) + ' ' + g.res.d[k].short).join(' + ')}</button>`; }
     }
     const sig = st.id + '|' + btn + '|' + (up ? up.level : '');
     if (sig === this._popSig) return; this._popSig = sig;

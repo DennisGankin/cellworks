@@ -43,3 +43,28 @@ purchase bar) is already done in `css/style.css` and `js/engine.js`; this guide 
 - Biology text (info panels, codex, facts), mechanics, balance, objectives' logic. Shortening an objective `text`/`why` to fit the
   chip is fine if the meaning stays.
 - Any file other than your level file.
+
+## Interaction rule (when do I tap, when does it run?)
+One rule for every machine in every level, so the player never has to guess:
+- **Lv 1 = hand-run (✋).** One tap per run; the engine shows the yellow "!" when it is ready.
+- **Automation is earned.** The upgrade that automates a machine stays locked until the player has run that part of the line by
+  hand a few times (about 3–6 runs; lock text like "Run it by hand first (2/5)"). A tutorial objective asks for those runs.
+- **Lv 2+ = automatic (⚙), but slow.** It keeps working without input at roughly half speed; **every tap hurries the work in
+  progress** (e.g. +45 % of the job), with no cooldown. Higher levels run faster on their own, so tapping matters less late.
+- Stations expose this to the engine: `mode(st,g) -> 'hand'|'auto'` (the tag shows ✋ or ⚙) and
+  `canHurry(st,g) -> bool` (true while a tap would speed it up; the human test bot uses it). `ready()` stays for hand-run machines only.
+- Say it once in the level intro, and note in the relevant "Game simplification" text that real enzymes never wait for a tap.
+See `proc()` and `hurry()` in `js/levels/yeast.js` for the reference implementation.
+
+## Tap honesty (every tap must make sense)
+- The "!" marker (`ready()`) may be true **only** when a tap right now will do something. If the machine lacks an input, is busy,
+  or runs by itself, `ready()` is false.
+- Give every tappable station a `why(st,g)` that returns a short, specific reason when a tap would do nothing
+  ("needs 2 ATP", "no bacterium in reach", "working…", "signal already sent"). The engine shows it next to a guided target that
+  is blocked (instead of "Click!") and as the answer to a tap that had no effect.
+- A guided objective must only `target` a machine the player can actually operate at that moment or very soon; never one that
+  already runs by itself (the engine then hides the pointer) — retarget or drop the target when the step is being done automatically.
+- Every tap must visibly answer: the engine adds a ripple; the machine should add its own float text / effect for the action
+  ("−2 ATP", "+1 NAD⁺", "hurried!"). Use `g.tap(st)` semantics; `node tools/smoke.js <level> 4000 --audit` lists violations
+  (READY-NO-EFFECT, NO-REASON, TARGET-BLOCKED, TARGET-AUTO). TARGET-BLOCKED with a clear `why` during a short animation is acceptable.
+- Wording: the player **expresses genes**, they do not "buy" things.

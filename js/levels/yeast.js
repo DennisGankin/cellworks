@@ -36,24 +36,32 @@ function proc(s, cfg) {
     if (no !== true) { if (manual) { g.floatText(s.x, s.y - .3, no, '#ff6b6b'); CG.sfx('bad'); } return false; }
     const job = { t: 0, dur: cfg.time() }; cfg.start(job); s.jobs.push(job); return true;
   };
-  /* once a machine runs by itself, a click gives a short, real regulatory boost (cfg.boost) */
-  const B = cfg.boost; s.boostT = 0; s.boostCd = 0;
+  /* THE INTERACTION RULE (same for every machine):
+       Lv 1  = hand-operated: one tap per run.
+       Lv 2+ = runs by itself, but slowly (AUTO_RATE); every tap hurries the work in progress. More levels = faster on its own. */
+  s.mode = () => cfg.auto() ? 'auto' : 'hand';
+  s.why = () => s.jobs.length >= cfg.cap() ? 'working…' : cfg.can() === true ? '' : cfg.can();
+  s.canHurry = () => cfg.auto() && s.jobs.length > 0;
   s.onClick = () => {
-    if (B && cfg.auto()) {
-      if (s.boostCd > 0) { g.floatText(s.x, s.y - .3, s.boostT > 0 ? 'Boost active' : 'Recovering…', '#fff'); return; }
-      s.boostT = B.dur; s.boostCd = B.dur + B.cd; g.floatText(s.x, s.y - .35, B.text, C.atp); g.ring(s.x, s.y, INK, .1, .8, .6); CG.sfx('good'); S.stats.boost = (S.stats.boost || 0) + 1; return;
-    }
+    if (cfg.auto() && s.jobs.length) { hurry(s, s.jobs); return; }
     s.tryStart(true);
   };
-  s.ready = () => cfg.auto() ? !!B && s.boostCd <= 0 && (!B.when || B.when()) : s.jobs.length < cfg.cap() && cfg.can() === true;
+  s.ready = () => !cfg.auto() && s.jobs.length < cfg.cap() && cfg.can() === true;
   s.update = (_, __, dt) => {
-    s.boostT = Math.max(0, s.boostT - dt); s.boostCd = Math.max(0, s.boostCd - dt);
-    const rate = (cfg.rate ? cfg.rate() : 1) * (s.boostT > 0 ? B.mult : 1);
+    const rate = (cfg.rate ? cfg.rate() : 1) * (cfg.auto() && cfg.lvl ? AUTO_RATE[Math.min(4, cfg.lvl())] : 1);
     for (const j of s.jobs) { j.t += dt * rate; if (cfg.tick) cfg.tick(j); if (j.t >= j.dur) { j.done = true; cfg.finish(j); } }
     s.jobs = s.jobs.filter(j => !j.done);
     if (cfg.auto()) { s.autoT = (s.autoT || 0) - dt; if (s.autoT <= 0 && (!cfg.autoCan || cfg.autoCan())) { s.tryStart(false); s.autoT = .12; } }
     if (!cfg.noRing) s.progress = s.jobs.length ? s.jobs[0].t / s.jobs[0].dur : null;
   };
+}
+const HAND_RUNS = 5;                             // glucose you must run through the line by hand before automation genes unlock
+const handLock = () => S.stats.glyc >= HAND_RUNS ? true : 'Run the sugar line by hand first (' + S.stats.glyc + '/' + HAND_RUNS + ')';
+const AUTO_RATE = [1, 1, .45, .7, .95];             // own speed of an automatic machine at Lv 2 / 3 / 4
+function hurry(s, jobs) {                         // a tap pushes every job in progress 45 % further
+  for (const j of jobs) j.t = Math.max(j.t, 0) + j.dur * .45;
+  s.pop = g.t; g.ring(s.x, s.y, C.hi, .08, .45, .35); CG.sfx('pop'); S.stats.taps = (S.stats.taps || 0) + 1;
+  g.floatText(s.x, s.y - .35, 'hurried!', C.hi);
 }
 const popK = s => s.pop ? 1 + .22 * Math.max(0, 1 - (g.t - s.pop) * 4) * Math.sin(Math.min(1, (g.t - s.pop) * 4) * Math.PI) : 1;   // bouncy squash when something is delivered
 function mk(o) { const s = g.addStation(o); st[o.id] = s; return s; }
@@ -178,6 +186,7 @@ function updExpression(dt) {
 /* ---------- ribosomes ---------- */
 function misP() { return (S.heat ? .34 : .07) * Math.pow(.5, lv('SSA')); }
 function growthBlock() {
+  if (!S.stats.ferm) return 'First make some ATP: follow the pointer';
   if (S.osmo && S.glycerol < GLYC_NEED) return 'Hog1 has paused growth until the cell regains volume';
   if (res('bio') >= g.res.cap('bio')) return S.phase === 'G1' ? 'Critical size reached — pass START (click the nucleus)' : 'Bud is full size — time for mitosis';
   if (res('atp') < 4) return 'Needs 4 ATP per amino acid';
@@ -185,7 +194,7 @@ function growthBlock() {
   return true;
 }
 function startBio(rb, manual) {
-  if (rb.job) { if (manual) g.floatText(rb.st.x, rb.st.y - .25, 'Translating…', '#fff'); return; }
+  if (rb.job) { if (manual && rb.job.t >= 0) hurry(rb.st, [rb.job]); return; }
   const no = growthBlock();
   if (no !== true) { if (manual) { g.floatText(rb.st.x, rb.st.y - .25, no, '#ff6b6b'); CG.sfx('bad'); } return; }
   g.res.spend({ atp: 4, aa: 1 }); rb.job = { type: 'bio', t: 0, dur: 3 };
@@ -197,7 +206,7 @@ function updRibos(dt) {
     rb.st.hidden = i >= lv('RIBI');
     if (rb.st.hidden) return;
     if (rb.job) {
-      rb.job.t += dt * slow;
+      rb.job.t += dt * slow * (rb.job.auto ? AUTO_RATE[Math.min(4, lv('RIBI'))] : 1);
       if (rb.job.t >= rb.job.dur) {
         const j = rb.job; rb.job = null;
         if (j.type === 'gene') deliver(j.it, rb.st);
@@ -210,7 +219,7 @@ function updRibos(dt) {
           if (S.stats.bio === 1) g.floatText(rb.st.x, rb.st.y - .3, '+1 biomass', C.cyto1);
         }
       }
-    } else if (auto && !S.mrna.some(m => !m.it.er) && res('atp') >= 12) startBio(rb, false);
+    } else if (auto && !S.mrna.some(m => !m.it.er) && res('atp') >= 12) { startBio(rb, false); if (rb.job) rb.job.auto = true; }
     rb.st.progress = rb.job && rb.job.t > 0 ? rb.job.t / rb.job.dur : null;
   });
 }
@@ -254,6 +263,14 @@ function nucAction() {
   if (S.phase === 'G2' && res('bio') >= BIO_DIV && !S.osmo) return 'ana';
   return null;
 }
+function nucWhy() {
+  if (nucAction()) return '';
+  const b = res('bio');
+  if (S.phase === 'G1') return b < BIO_START ? 'too small to divide yet (' + Math.floor(b) + '/' + BIO_START + ')' : 'not at this step yet';
+  if (S.phase === 'S') return 'DNA is still being copied';
+  if (S.phase === 'G2') return S.osmo ? 'recover from the osmotic shock first' : 'bud not full size yet (' + Math.floor(b) + '/' + BIO_DIV + ')';
+  return S.phase === 'M' ? 'chromosomes are separating…' : 'nothing to do here now';
+}
 function doNuc() {
   const a = nucAction(), n = st.nuc;
   if (a === 'start') {
@@ -274,10 +291,11 @@ CG.registerLevel({
   learn: 'Glycolysis · fermentation vs respiration · transcription & translation · protein quality control · stress signalling · the cell cycle',
   world: { x: -4.4, y: -3.5, w: 10.6, h: 7 }, maxZoom: 5,
   scaleNote: 'cell drawn to scale · molecules enlarged',
-  shopTitle: 'Genome', shopSub: 'Upgrades are <b>genes</b>. Each purchase is transcribed in the nucleus, exported, translated on a ribosome and shipped to its workplace.',
+  shopTitle: 'Genome', shopSub: 'Upgrades are <b>genes</b>. Each one you express is transcribed in the nucleus, exported, translated on a ribosome and shipped to its workplace.',
   intro: `<p>You are the control system of a single yeast cell, about <b>5 µm</b> across, floating in sugary broth at 30 °C.
     Your goal is what every microbe wants: <b>grow and divide</b>.</p>
-    <ul><li><b>Click machines</b> (proteins) when they show a yellow marker to make them do their job.</li>
+    <ul><li><b>Hand-run machines</b> (yellow dot on their tag) need a tap for every run — a yellow ring and <b>!</b> show which are ready.</li>
+    <li>Expressing a gene marked <b>⚙ makes it automatic</b> turns a machine's dot into a green gear: it then runs by itself, slowly, and <b>each tap hurries it</b>.</li>
     <li><b>ATP</b> is your money. You earn it by breaking down glucose and spend it on everything else.</li>
     <li>Open the <b>Genome</b> panel to express genes: more copies of a protein make a step run by itself.</li>
     <li>Click anything to read what it really is. The 📖 codex collects what you learn.</li></ul>
@@ -316,7 +334,7 @@ CG.registerLevel({
         facts: ['Low affinity, high capacity: K<sub>m</sub> ≈ 100 mM, so it only works well when sugar is plentiful.', 'Yeast has about 20 hexose-transporter-like genes (HXT1–17, GAL2, SNF3, RGT2) and switches between them as sugar levels change.', 'A fermenting cell takes up tens of millions of glucose molecules per second.'],
         game: 'Real transporters never need a click — uptake rate here follows real Michaelis–Menten kinetics once you have several copies.',
         live: () => [['Uptake rate', Math.round(mm(res('glc'), 90) * 100) + ' % of V<sub>max</sub>'], ['Transporters', lv('HXT1')]] } });
-    proc(st.hxt1, { cap: () => lv('HXT1'), time: () => 1.15, rate: () => mm(res('glc'), 90), auto: () => lv('HXT1') >= 2,
+    proc(st.hxt1, { lvl: () => lv('HXT1'), cap: () => lv('HXT1'), time: () => 1.15, rate: () => mm(res('glc'), 90), auto: () => lv('HXT1') >= 2,
       can: () => S.gluc + S.glucFly + st.hxt1.jobs.length + st.hxt7.jobs.length >= 6 ? 'Cytosol is full of glucose — run glycolysis' : true,
       start() {}, finish() { importGlc(st.hxt1); } });
     const H7 = pm(200);
@@ -337,6 +355,7 @@ CG.registerLevel({
     mk({ id: 'snf3', name: 'Snf3 / Rgt2 glucose sensors', short: 'Snf3/Rgt2', lx: SN.lx, ly: SN.ly, r: .28,
       draw(c, s) { receptor(c, s.x, s.y, SN.ang, .3, C.atp, !S.sig.glc && S.allowSig); },
       ready: () => S.allowSig && !S.sig.glc && !S.sigBusy,
+      why: () => S.sig.glc ? 'signal already relayed' : S.sigBusy ? 'signal on its way…' : 'nothing to report yet',
       onClick(s) {
         if (S.sig.glc || !S.allowSig || S.sigBusy) return; S.sigBusy = true;
         cascade(s, ['Yck1 (at the membrane) marks Mth1 / Std1', 'Mth1 / Std1 degraded', 'Rgt1 repressor off'], '#ffd166', () => { S.sig.glc = true; g.learn('y_signal'); g.toast('Signal reached the nucleus: <i>HXT</i> genes are unlocked.', 'good'); });
@@ -349,9 +368,9 @@ CG.registerLevel({
       info: { title: 'Amino-acid permeases', sub: 'Plasma membrane · H⁺ symport', body: 'Each amino acid enters together with a proton. The proton gradient that drives this is built by the Pma1 pump — so importing amino acids indirectly costs ATP.',
         facts: ['Yeast has ~18 amino-acid permeases; Agp1 and Bap2 are induced when amino acids are detected outside (SPS sensor).', 'In nitrogen-poor media the cell switches to the scavenger permease Gap1.', 'Importing an amino acid (~1 ATP) is far cheaper than building one from glucose and ammonium.'],
         game: 'The ATP cost is charged on import rather than at Pma1.' } });
-    proc(st.aap, { cap: () => lv('AAP'), time: () => 1.3, auto: () => lv('AAP') >= 2, autoCan: () => res('aa') <= g.res.cap('aa') - 2 && res('atp') >= 8,
-      can: () => res('aa') >= g.res.cap('aa') ? 'Amino-acid pool is full' : res('atp') < 2 ? 'Needs 2 ATP (to restore the H⁺ gradient)' : true,
-      start() { g.res.add('atp', -2); }, finish() { const s = st.aap; for (let i = 0; i < 2; i++) fly(dAA, { x: s.x * 1.15 + U.rand(-.1, .1), y: s.y * 1.15 }, { x: s.x * .8 + U.rand(-.15, .15), y: s.y * .8 }, .5); g.res.add('aa', 2, { x: s.x * .85, y: s.y * .85 }); } });
+    proc(st.aap, { lvl: () => lv('AAP'), cap: () => lv('AAP'), time: () => 1.3, auto: () => lv('AAP') >= 2, autoCan: () => res('aa') <= g.res.cap('aa') - 2 && res('atp') >= 8,
+      can: () => !S.stats.ferm ? 'First make some ATP: follow the pointer' : res('aa') >= g.res.cap('aa') ? 'Amino-acid pool is full' : res('atp') < 2 ? 'Needs 2 ATP (to restore the H⁺ gradient)' : true,
+      start() { g.res.add('atp', -2); }, finish() { const s = st.aap; S.stats.aapN = (S.stats.aapN || 0) + 1; for (let i = 0; i < 2; i++) fly(dAA, { x: s.x * 1.15 + U.rand(-.1, .1), y: s.y * 1.15 }, { x: s.x * .8 + U.rand(-.15, .15), y: s.y * .8 }, .5); g.res.add('aa', 2, { x: s.x * .85, y: s.y * .85 }); } });
     const PM1 = pm(100);
     mk({ id: 'pma1', name: 'Pma1 proton pump', short: 'Pma1', noLabel: true, lx: PM1.lx, ly: PM1.ly, r: .25,
       draw(c, s) { D.pump(c, s.x, s.y, PM1.ang, .27, C.pyruvate); },
@@ -362,6 +381,7 @@ CG.registerLevel({
     mk({ id: 'sln1', name: 'Sln1 osmosensor', short: 'Sln1', lx: SL.lx, ly: SL.ly, r: .28,
       draw(c, s) { receptor(c, s.x, s.y, SL.ang, .3, '#7cc4ff', S.osmo && !S.sig.hog); },
       ready: () => S.osmo && !S.sig.hog && !S.hogBusy,
+      why: () => !S.osmo ? 'no osmotic stress right now' : S.sig.hog ? 'signal already relayed' : 'signal on its way…',
       onClick(s) {
         if (!S.osmo || S.sig.hog || S.hogBusy) return; S.hogBusy = true;
         cascade(s, ['Sln1 off → Ssk1 unphosphorylated', 'Ssk2 / Ssk22 (MAPKKK)', 'Pbs2 (MAPKK)', 'Hog1-P (MAPK)'], '#9ad0ff', () => { S.sig.hog = true; g.toast('Hog1 entered the nucleus: <i>GPD1</i> can be expressed.', 'good'); });
@@ -391,9 +411,9 @@ CG.registerLevel({
       badge: () => S.gluc || '',
       info: { title: 'Glycolysis', sub: 'Cytosol · 10 enzymes · glucose → 2 pyruvate', body: 'An ancient, near-universal energy pathway. Two ATP are <b>invested</b> first (hexokinase Hxk2, phosphofructokinase Pfk1), the 6-carbon sugar is split in two (aldolase Fba1), and then each half pays back two ATP (Pgk1, pyruvate kinase Cdc19). Along the way Tdh3 (GAPDH) loads electrons onto NAD⁺.',
         facts: ['Net: <b>+2 ATP, +2 NADH, 2 pyruvate</b> per glucose.', 'Order: ' + GLY.join(' → '), 'Glycolytic enzymes are among the most abundant proteins in yeast — Tdh3 alone is present at around a million copies per cell.', 'Needs free NAD⁺: if NADH is not recycled, the pathway stalls at Tdh3.', 'The pace-setter is Pfk1. It is switched on allosterically by <b>fructose-2,6-bisphosphate</b> and AMP, and inhibited by ATP — so the pathway speeds up exactly when energy is needed.'],
-        game: 'Zoom in to see the names of all ten enzymes. Once glycolysis runs by itself, clicking it gives a short fructose-2,6-bisphosphate boost — in a real cell that signal is set by the cell, not by a click.',
+        game: 'Zoom in to see the names of all ten enzymes. Real enzymes never wait for a tap. Here Lv 1 is hand-run, and from Lv 2 it runs by itself — slowly — while each tap hurries it along.',
         live: () => [['Glucose waiting', S.gluc], ['Pyruvate waiting', S.pyr], ['NADH / NAD⁺', nadh() + ' / ' + res('nad')]] } });
-    proc(st.gly, { noRing: true, boost: { mult: 2, dur: 6, cd: 7, text: 'Fructose-2,6-bisphosphate → Pfk1 ×2', when: () => S.gluc > 0 || st.gly.jobs.length > 0 }, cap: () => lv('GLY'), time: () => [0, 2.4, 2.0, 1.6, 1.3][lv('GLY')], auto: () => lv('GLY') >= 2,
+    proc(st.gly, { noRing: true, lvl: () => lv('GLY'), cap: () => lv('GLY'), time: () => [0, 2.4, 2.0, 1.6, 1.3][lv('GLY')], auto: () => lv('GLY') >= 2,
       autoCan: () => !(S.osmo && lv('GPD1') && S.glycerol < GLYC_NEED && !st.gpd.jobs.length) || S.gluc >= 2,   // Hog1 diverts flux to glycerol first
       can: () => S.gluc < 1 ? 'No glucose here yet — import some' : res('atp') < 2 ? 'Needs 2 ATP to prime the sugar' : res('nad') < 2 ? 'No NAD⁺ left — ferment or respire pyruvate!' : S.pyr + st.gly.jobs.length * 2 > 6 ? 'Pyruvate is piling up — use it' : true,
       start(j) { S.gluc--; g.res.add('atp', -2); g.res.add('nad', -2); j.paid = 0; if (!lv('GLY') || lv('GLY') < 2) g.floatText(st.gly.x - .4, st.gly.y - .25, '−2 ATP (investment)', '#ff6b6b'); },
@@ -406,7 +426,7 @@ CG.registerLevel({
       info: { title: 'Alcoholic fermentation', sub: 'Cytosol · pyruvate → CO₂ + ethanol', body: 'Pyruvate decarboxylase (Pdc1) clips off CO₂, leaving acetaldehyde; alcohol dehydrogenase (Adh1) then reduces it to ethanol using NADH. It makes <b>no ATP at all</b> — its whole purpose is to turn NADH back into NAD⁺ so glycolysis can keep running.',
         facts: ['Yeast ferments even when oxygen is available, as long as sugar is abundant — the <b>Crabtree effect</b>. Fast but wasteful: 2 ATP per glucose instead of ~16.', 'The CO₂ raises bread; the ethanol is beer and wine, and poisons competing microbes.', 'Ethanol and CO₂ simply diffuse out through the membrane.'],
         live: () => [['Pyruvate waiting', S.pyr], ['Ethanol released', S.eth]] } });
-    proc(st.ferm, { cap: () => Math.max(2, lv('PDC')), time: () => [0, .9, .7, .5][lv('PDC')], auto: () => lv('PDC') >= 2,
+    proc(st.ferm, { lvl: () => lv('PDC') + 1, cap: () => Math.max(2, lv('PDC')), time: () => [0, .9, .7, .5][lv('PDC')], auto: () => lv('PDC') >= 2,
       autoCan: () => !(lv('HAP4') >= 2 && st.mito.jobs.length < mitoCap()) || S.pyr >= 3 || res('nad') < 2,
       can: () => S.pyr < 1 ? 'No pyruvate — run glycolysis first' : nadh() < 1 ? 'No NADH to oxidise' : true,
       start() { S.pyr--; fly(dPyr, S.anc.pyr, st.ferm, .35); },
@@ -429,9 +449,9 @@ CG.registerLevel({
       badge: () => lv('HAP4') >= 2 ? '' : (S.pyr || ''),
       info: () => ({ title: 'Mitochondrion', sub: 'Tubular network under the cell surface · respiration', body: 'Pyruvate enters through the carrier Mpc1/Mpc3, is burned to CO₂ by pyruvate dehydrogenase and the <b>TCA cycle</b>, and the electrons harvested (NADH, FADH₂) run down the respiratory chain to oxygen. The chain pumps protons, and the proton flow back through the turbine <b>ATP synthase</b> makes ATP.',
         facts: ['About <b>16 ATP per glucose</b> in yeast, as measured in living cells (2 from glycolysis + ~14 here), versus 2 by fermentation alone.', 'Baker\'s yeast has <b>no proton-pumping Complex I</b>; simple NADH dehydrogenases (Ndi1 inside, Nde1 facing the cytosol) feed the chain instead — one reason the yield is lower than the ~30 ATP of human cells.', 'ATP synthase spins at over 100 revolutions per second, 3 ATP per turn.', 'Mitochondria keep their own small genome (~86 kb in yeast) from their bacterial ancestor.', 'High glucose <b>represses</b> respiratory genes via Mig1: the cell prefers speed over efficiency.'],
-        game: 'One pyruvate token → 7 ATP, including the cytosolic NADH that Nde1 re-oxidises. Once respiration runs by itself, a click gives a short boost: real mitochondria speed up when ADP rises (respiratory control).',
+        game: 'One pyruvate token → 7 ATP, including the cytosolic NADH that Nde1 re-oxidises.',
         live: () => [['Capacity', mitoCap() + ' pyruvate at a time' + (!S.lowGlc && lv('HAP4') > 1 ? ' (glucose-repressed)' : '')], ['Pyruvate respired', S.stats.resp]] }) });
-    proc(st.mito, { boost: { mult: 2, dur: 6, cd: 7, text: 'ADP surge → respiration ×2', when: () => st.mito.jobs.length > 0 }, cap: mitoCap, time: () => S.lowGlc ? [0, 5, 4, 3.2][lv('HAP4')] : 5, auto: () => lv('HAP4') >= 2,
+    proc(st.mito, { lvl: () => lv('HAP4') + 1, cap: mitoCap, time: () => S.lowGlc ? [0, 5, 4, 3.2][lv('HAP4')] : 5, auto: () => lv('HAP4') >= 2,
       can: () => S.pyr < 1 ? 'No pyruvate — run glycolysis first' : true,
       start() { S.pyr--; fly(dPyr, S.anc.pyr, st.mito, .5); g.learn('y_respire'); },
       finish() { atpPop(st.mito, 7); if (nadh() > 0) g.res.add('nad', 1); S.stats.resp++; fly((c, t) => bubble(c, t.x, t.y, .06), st.mito, { x: st.mito.x - .6, y: st.mito.y - 1.6 }, 2).a = .8; } });
@@ -455,17 +475,19 @@ CG.registerLevel({
           facts: ['Each peptide bond costs <b>4 ATP equivalents</b>: 2 to load the amino acid onto its tRNA, 2 GTP to place it and move on.', 'Speed: roughly 5–10 amino acids per second.', 'A fast-growing yeast cell contains ~200,000 ribosomes and assembles about 2,000 new ones every minute.', 'Making protein is the single biggest energy expense of a growing cell.'],
           game: 'One ribosome here stands for tens of thousands. One "biomass protein" = 1 amino-acid token + 4 ATP.',
           live: () => [['Misfolding risk', Math.round(misP() * 100) + ' %'], ['Speed', S.mis.length >= 6 ? '50 % (aggregates!)' : S.lowGlc ? '40 % (glucose starvation)' : '100 %']] } });
+      s.mode = () => lv('RIBI') >= 2 && S.grow ? 'auto' : 'hand'; s.why = () => S.ribos[i].job ? 'translating…' : growthBlock() === true ? '' : growthBlock(); s.canHurry = () => !!(S.ribos[i].job && S.ribos[i].job.t >= 0 && S.ribos[i].job.auto);
       S.ribos.push({ st: s, job: null });
     });
 
     /* ---- nucleus ---- */
     mk({ id: 'nuc', name: 'Nucleus', short: 'Nucleus', lx: NUC.x, ly: NUC.y, r: NUC.r, labelDy: -(NUC.r * 60), noLabel: true,
-      draw: drawNucleus, ready: () => !!nucAction(), onClick: doNuc,
+      draw: drawNucleus, ready: () => !!nucAction(), why: nucWhy, onClick: doNuc,
       info: () => ({ title: 'Nucleus', sub: '~2 µm across · 16 chromosomes · ~6,000 genes', body: 'Holds the genome: 12 million base pairs of DNA wrapped around histones. RNA polymerase II copies genes into mRNA, which leaves through <b>nuclear pore complexes</b>; the dense crescent on one side is the <b>nucleolus</b>, the ribosome factory. In yeast the nuclear envelope never breaks down — even mitosis happens inside it.',
         facts: ['RNA polymerase II writes ~20–30 nucleotides per second; a typical gene takes about a minute.', 'About 150 nuclear pores, each a ~50 MDa ring built from ~30 different nucleoporins.', 'A typical yeast mRNA survives only minutes before it is degraded — so gene expression can change quickly.', 'DNA replication starts from ~400 origins and takes 20–30 minutes.'],
         live: () => [['Phase', S.phase], ['Genome replicated', Math.round(S.dna * 100) + ' %'], ['Whi5 concentration', S.phase === 'G1' ? Math.round(100 * BIO_START / (BIO_START + res('bio') * 1.2)) + ' % (diluting)' : 'out of nucleus'], ['Transcribing', S.tx ? S.tx.it.gene : '—']] }) });
     mk({ id: 'neck', name: 'Bud neck', short: 'Bud neck', lx: R, ly: 0, r: .35, hidden: true, draw() {},
-      ready: () => S.phase === 'T', onClick() { if (S.phase === 'T') { S.phase = 'C'; g.banner({ title: 'Cytokinesis', text: 'The mitotic-exit network releases Cdc14. The Myo1 actomyosin ring contracts at the septin collar while Chs2 lays down a chitin septum behind it.', kind: 'good', dur: 7 }); } },
+      ready: () => S.phase === 'T', why: () => S.phase === 'C' ? 'ring is contracting…' : S.phase === 'done' ? 'already divided' : 'finish anaphase first',
+      onClick() { if (S.phase === 'T') { S.phase = 'C'; g.banner({ title: 'Cytokinesis', text: 'The mitotic-exit network releases Cdc14. The Myo1 actomyosin ring contracts at the septin collar while Chs2 lays down a chitin septum behind it.', kind: 'good', dur: 7 }); } },
       info: { title: 'Bud neck', sub: 'Septin collar · actomyosin ring · septum', body: 'A ring of septin filaments (Cdc3, Cdc10, Cdc11, Cdc12) assembles at the future bud site just before the bud emerges and then marks the neck. At the end of mitosis a contractile ring of actin and myosin II (Myo1) pinches the membrane while chitin synthase Chs2 builds the primary septum. The daughter then secretes chitinase (Cts1) to cut herself free.',
         facts: ['The mother keeps a chitin <b>bud scar</b>; the daughter gets a fainter birth scar.', 'Division is asymmetric: the daughter is smaller and must grow longer in G1 before her own START.'] } });
 
@@ -506,19 +528,19 @@ CG.registerLevel({
     const cost = (a, b) => l => ({ atp: a[l], aa: b[l] });
     const auto = (first, more) => l => l === 2 ? first : more;
     g.shop.add({ id: 'HXT1', gene: 'HXT1', title: 'Hexose transporter Hxt1', group: 'Sugar & energy', max: 4, level: 1, er: true, dest: 'hxt1', col: '#58d68d', cost: cost([0, 0, 6, 14, 22], [0, 0, 1, 3, 4]),
-      req: () => S.sig.glc ? true : 'Needs the glucose signal (Snf3/Rgt2 sensor)', desc: auto('More copies in the membrane: glucose now flows in <b>by itself</b>.', '+1 transporter: faster uptake.'), onBuy: express });
+      req: () => !S.sig.glc ? 'Needs the glucose signal (Snf3/Rgt2 sensor)' : handLock(), desc: auto('More copies in the membrane: glucose flows in <b>by itself</b> — slowly; tap to hurry.', '+1 transporter: faster uptake.'), onBuy: express });
     g.shop.add({ id: 'GLY', gene: 'PFK1 · TDH3 · CDC19', title: 'Glycolytic enzymes', group: 'Sugar & energy', max: 4, level: 1, dest: 'gly', col: '#58b98a', cost: cost([0, 0, 7, 18, 28], [0, 0, 1, 4, 6]),
-      desc: auto('Enough enzyme that glycolysis runs <b>by itself</b>, two sugars at a time.', 'Higher flux: more sugars at once, each faster.'), onBuy: express });
+      req: handLock, desc: auto('Glycolysis runs <b>by itself</b> — slowly; every tap hurries it.', 'Higher flux: more sugars at once, each faster.'), onBuy: express });
     g.shop.add({ id: 'PDC', gene: 'PDC1 · ADH1', title: 'Fermentation enzymes', group: 'Sugar & energy', max: 3, level: 1, dest: 'ferm', col: '#c79bff', cost: cost([0, 0, 6, 16], [0, 0, 1, 3]),
-      desc: auto('Excess pyruvate is fermented <b>automatically</b>, keeping NAD⁺ available.', 'Faster overflow fermentation.'), onBuy: express });
+      req: handLock, desc: auto('Pyruvate is fermented <b>by itself</b> — slowly; tap to hurry.', 'Faster overflow fermentation.'), onBuy: express });
     g.shop.add({ id: 'HXT7', gene: 'HXT7', title: 'High-affinity transporter', group: 'Sugar & energy', max: 2, level: 0, er: true, dest: 'hxt7', col: '#b8f26a', cost: cost([0, 6, 12], [0, 2, 3]),
       req: () => S.lowGlc && S.sig.snf1 ? true : 'Repressed while glucose is high (Mig1)', desc: l => l === 1 ? 'Catches glucose even at 1 mM. Automatic.' : '+1 transporter.', onBuy: express, onGrant: () => { st.hxt7.hidden = false; } });
     g.shop.add({ id: 'HAP4', gene: 'HAP4', title: 'Respiration master switch', group: 'Sugar & energy', max: 3, level: 1, dest: 'mito', col: '#ff9d5c', via: 'Hap4 joins Hap2/3/5 on DNA → respiratory genes ON', cost: cost([0, 0, 14, 26], [0, 0, 3, 5]),
       req: () => S.lowGlc && S.sig.snf1 ? true : 'Repressed while glucose is high (Mig1)', desc: auto('The transcription factor Hap4 switches on dozens of respiratory genes: the mitochondrial network grows and burns pyruvate <b>automatically</b> (7 ATP each).', 'Bigger network: +1 pyruvate at a time, faster.'), onBuy: express });
     g.shop.add({ id: 'AAP', gene: 'AGP1 · BAP2', title: 'Amino-acid permeases', group: 'Building', max: 3, level: 1, er: true, dest: 'aap', col: '#ff8ad8', cost: cost([0, 0, 8, 14], [0, 0, 1, 2]),
-      desc: auto('Imports amino acids <b>automatically</b> whenever the pool has room.', 'Faster import.'), onBuy: express });
+      req: () => (S.stats.aapN || 0) >= 3 ? true : 'Import amino acids by hand first (' + (S.stats.aapN || 0) + '/3)', desc: auto('Imports amino acids <b>by itself</b> — slowly; tap to hurry.', 'Faster import.'), onBuy: express });
     g.shop.add({ id: 'RIBI', gene: 'RPL · RPS (+ rRNA)', title: 'Ribosome biogenesis', group: 'Building', max: 4, level: 1, dest: 'ribo', col: '#d9c7a3', via: 'r-proteins + rRNA (Pol I) assembled in the nucleolus', tl: 5, cost: cost([0, 0, 16, 28, 40], [0, 0, 4, 6, 8]),
-      desc: auto('+1 ribosome, and TORC1 keeps them translating <b>automatically</b> (toggle at the vacuole).', '+1 ribosome: faster growth. Ribosomes are the most expensive thing a cell builds.'), onBuy: express,
+      req: () => S.stats.bio >= 4 ? true : 'Build proteins by hand first (' + S.stats.bio + '/4)', desc: auto('+1 ribosome, and TORC1 keeps them translating <b>by themselves</b> — slowly; tap to hurry.', '+1 ribosome: faster growth. Ribosomes are the most expensive thing a cell builds.'), onBuy: express,
       onGrant: (_, l) => { if (l >= 2 && st.torc.hidden) { st.torc.hidden = false; g.toast('Ribosomes now translate on their own while ATP ≥ 12. Click <b>TORC1</b> on the vacuole to pause growth and save ATP.'); } } });
     g.shop.add({ id: 'RPN4', gene: 'RPN4', title: 'Proteasome boost', group: 'Quality control', max: 2, level: 1, dest: 'prot', col: '#8fa8ff', via: 'Rpn4 binds PACE elements → proteasome genes ON', cost: cost([0, 0, 10], [0, 0, 3]),
       desc: () => 'The transcription factor Rpn4 switches on proteasome genes: misfolded proteins are tagged and removed <b>automatically</b>.', onBuy: express });
@@ -533,8 +555,9 @@ CG.registerLevel({
       { text: 'Run glycolysis', why: 'Click the chain of ten enzymes. It costs 2 ATP up front and returns 4.', hint: 'Click the <b>glycolysis</b> enzyme chain to split the glucose: −2 ATP, then +4 ATP, 2 NADH and 2 pyruvate.', target: 'gly', check: () => S.stats.glyc >= 1 },
       { text: 'Recycle NADH: ferment both pyruvates', why: 'Click <b>Fermentation</b> (Pdc1·Adh1). Without free NAD⁺ glycolysis stops.', hint: 'Glycolysis used up NAD⁺. Click <b>Fermentation</b> (Pdc1·Adh1) to ferment both pyruvates into ethanol + CO₂ and get the NAD⁺ back.', target: 'ferm', check: () => S.stats.ferm >= 2, progress: () => [Math.min(2, S.stats.ferm), 2] },
       { text: 'Build a protein', why: 'Click the <b>ribosome</b>: 4 ATP + 1 amino acid → biomass.', hint: 'Growth means making protein. Click the <b>ribosome</b> (needs 4 ATP and an amino acid). Short on ATP? Import and split more glucose.', target: 'ribo0', check: () => S.stats.bio >= 1 || res('bio') >= 1 },
+      { text: 'Run the sugar line by hand ×' + HAND_RUNS, why: 'Import → glycolysis → fermentation, a tap each. Learn the loop before the cell automates it.', hint: 'Tap <b>Hxt1</b>, then <b>Glycolysis</b>, then <b>Fermentation</b> — over and over. Each glucose nets 2 ATP.', check: () => S.stats.glyc >= HAND_RUNS, progress: () => [Math.min(HAND_RUNS, S.stats.glyc), HAND_RUNS] },
       { text: 'Relay the glucose signal', why: 'Click the yellow <b>Snf3/Rgt2</b> sensor so the nucleus learns that sugar is plentiful.', hint: 'The cell cannot "see" sugar unless a sensor tells the nucleus. Click <b>Snf3/Rgt2</b> and watch the signal travel.', target: 'snf3', onStart: () => { S.allowSig = true; }, check: () => S.sig.glc },
-      { text: 'Express <i>HXT1</i>', why: 'Buy it in <b>Genome</b>, then watch: transcription → mRNA export → ER → Golgi → membrane.', hint: 'Open <b>Genome</b> and express <i>HXT1</i> (6 ATP, 1 aa). Keep clicking glycolysis to earn the ATP.', target: 'shop:HXT1', check: () => lv('HXT1') >= 2 },
+      { text: 'Express <i>HXT1</i>', why: 'Express it from the bar below, then watch: transcription → mRNA export → ER → Golgi → membrane.', hint: 'Open <b>Genome</b> and express <i>HXT1</i> (6 ATP, 1 aa). Keep clicking glycolysis to earn the ATP.', target: 'shop:HXT1', check: () => lv('HXT1') >= 2 },
       { text: 'Automate glycolysis and fermentation', why: 'Express <i>PFK1·TDH3·CDC19</i> and <i>PDC1·ADH1</i>.', hint: 'Make enough enzyme copies and the pathway runs on its own — and a click on an automated pathway then gives it a short boost. You can also click the <b>mitochondrion</b>: slower, but 7 ATP per pyruvate.', check: () => lv('GLY') >= 2 && lv('PDC') >= 2, progress: () => [(lv('GLY') >= 2) + (lv('PDC') >= 2), 2] },
       { text: 'Grow to 10 biomass', why: 'Keep ribosomes busy; import amino acids at the pink permease. Upgrade what limits you.', hint: 'Ribosomes need amino acids: click the pink <b>permease</b> at the bottom-left. <i>RPL·RPS</i> adds ribosomes and automates growth.', check: () => res('bio') >= 10, progress: () => [Math.floor(res('bio')), 10] },
       { text: 'Survive the sugar drought', why: 'Express <i>HXT7</i> (high-affinity uptake) and <i>HAP4</i> (respiration: 8× more ATP per sugar).', hint: 'Glucose is almost gone. Express <i>HXT7</i> to catch the last sugar and <i>HAP4</i> to burn it completely in the mitochondria.', onStart: startDrought,
@@ -569,7 +592,7 @@ CG.registerLevel({
     /* housekeeping ATP drain (Pma1 etc.) and adenylate-kinase rescue */
     if (res('atp') > 4) g.res.add('atp', -.1 * dt);
     if (res('atp') < 2) {
-      S.akT += dt; if (S.akT > 2.5) { S.akT = 0; g.res.add('atp', 1); if (!S.akSeen) { S.akSeen = true; g.toast('Energy crisis! Adenylate kinase (Adk1) squeezes a last ATP out of two ADP: 2 ADP → ATP + AMP.', 'bad'); } }
+      S.akT += dt; if (S.akT > 1.3) { S.akT = 0; g.res.add('atp', 1); if (!S.akSeen) { S.akSeen = true; g.toast('Energy crisis! Adenylate kinase (Adk1) squeezes a last ATP out of two ADP: 2 ADP → ATP + AMP.', 'bad'); } }
     }
     S.pmaT += dt; if (S.pmaT > 1.6) { S.pmaT = 0; const s = st.pma1, a = Math.atan2(s.y, s.x); const t = g.token({ x: s.x, y: s.y, draw: (c, t) => D.circle(c, t.x, t.y, .035, '#ff6b6b', INK, 1.4 * g.px) }); t.to(s.x + Math.cos(a) * .7 + U.rand(-.2, .2), s.y + Math.sin(a) * .7, 1, { linear: true }).fade(.3).die(); }
 

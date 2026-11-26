@@ -71,21 +71,44 @@ function proc(s, cfg) {
     if (s.jobs.length >= cfg.cap()) { if (manual) g.floatText(s.x, s.y - s.r * 1.2, 'Busy…', '#fff'); return false; }
     const no = cfg.can();
     if (no !== true) { if (manual) { g.floatText(s.x, s.y - s.r * 1.2, no, P.bad); CG.sfx('bad'); } return false; }
-    const job = { t: 0, dur: cfg.time() }; cfg.start(job); s.jobs.push(job); return true;
+    const job = { t: 0, dur: cfg.time() }; cfg.start(job); s.jobs.push(job);
+    if (manual && cfg.tapMsg) g.floatText(s.x, s.y - s.r * 1.2, cfg.tapMsg(), cfg.tapCol || '#fff');   /* every effective tap names what it did */
+    return true;
   };
-  s.onClick = () => s.tryStart(true);
+  /* THE INTERACTION RULE (same for every machine in every level):
+       Lv 1  = hand-run (✋): one tap per run.
+       Lv 2+ = runs by itself (⚙), but slowly (AUTO_RATE); every tap hurries the work in progress. More levels = faster on its own. */
+  s.mode = () => cfg.auto() ? 'auto' : 'hand';
+  s.why = () => s.jobs.length >= cfg.cap() ? 'working…' : cfg.can() === true ? '' : cfg.can();
+  s.canHurry = () => cfg.auto() && s.jobs.length > 0;
+  s.onClick = () => {
+    if (cfg.auto() && s.jobs.length) { hurry(s, s.jobs); return; }
+    s.tryStart(true);
+  };
   s.ready = () => !cfg.auto() && s.jobs.length < cfg.cap() && cfg.can() === true;
   s.update = (_, __, dt) => {
-    const rate = cfg.rate ? cfg.rate() : 1;
+    const rate = (cfg.rate ? cfg.rate() : 1) * (cfg.auto() && cfg.lvl ? AUTO_RATE[Math.min(4, cfg.lvl())] : 1);
     for (const j of s.jobs) { j.t += dt * rate; if (j.t >= j.dur) { j.done = true; cfg.finish(j); } }
     s.jobs = s.jobs.filter(j => !j.done);
     if (cfg.auto()) { s.autoT = (s.autoT || 0) - dt; if (s.autoT <= 0 && (!cfg.autoCan || cfg.autoCan())) { s.tryStart(false); s.autoT = .15; } }
     s.progress = s.jobs.length ? s.jobs[0].t / s.jobs[0].dur : null;
   };
 }
+const AUTO_RATE = [1, 1, .5, .75, 1];              // own speed of an automatic machine at Lv 2 / 3 / 4 (Lv 1 is hand-run)
+function hurry(s, jobs) {                          // a tap pushes every job in progress 45 % further
+  for (const j of jobs) j.t = Math.max(j.t, 0) + j.dur * .45;
+  tapFx(s);
+}
+/* quiet = the machine's own action already names what happened (spine / AIS / active zone act at once instead of after their delay) */
+function tapFx(s, quiet) {
+  g.ring(s.x, s.y, P.hi, s.r * .3, s.r * 1.6, .35); CG.sfx('pop'); S.stats.taps++;
+  if (!quiet) g.floatText(s.x, s.y - s.r * 1.3, 'hurried!', P.hi); S.hurrySeen = true;
+}
+/* automation is earned: a gene that automates a machine unlocks after a few hand runs of that machine */
+function handLock(stat, n, what) { return () => { if (!S.tutDone) return 'Learn the basic loop first (objective 11)'; const k = S.stats[stat]; return k >= n ? true : what + ' by hand first (' + Math.min(k, n) + '/' + n + ')'; }; }
+/* the "instant" machines (spine, AIS, active zone) react on their own after this delay once automated; a tap makes them act at once */
+const INSTANT_DELAY = { spine: .5, ais: .3, bouton: .8 };
 function mk(o) { const s = g.addStation(o); st[o.id] = s; return s; }
-/* automated terminal machines still accept a click to run a second, parallel cycle when a backlog builds (e.g. during a train) */
-function boostable(s, backlog) { s.ready = () => s.jobs.length < s.cfg.cap() && s.cfg.can() === true && (!s.cfg.auto() || backlog() >= 2); }
 
 /* ---------- small drawing helpers ---------- */
 function poly(c, pts) { c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]); }
@@ -201,7 +224,7 @@ function navBoxes() {
   }
   return out;
 }
-/* free screen area for framing views: below the HUD, above the purchase bar, right of the scope column on desktop */
+/* free screen area for framing views: below the HUD, above the gene bar, right of the scope column on desktop */
 function margins() {
   const bot = (g.safe.bottom || 0) + 12;
   if (phone()) { const nb = navBoxes(), nr = nb[nb.length - 1], sb = scopeBox(); return { t: Math.max(sb.y + sb.h, nr.y + nr.h) + 12, b: bot, l: 6, r: 8 }; }
@@ -252,6 +275,24 @@ const REST = -70, THR = -55, ECL = -75, TRAIN = 18;
 function restV() { return REST + Math.max(0, 55 - res('grad')) * .7 + (S.exGlu || 0) * 1.6; }
 function thr() { return THR + (g.t - S.lastAP < 1.0 ? 8 : 0); }
 function canFire() { return !S.ap && g.t - S.lastAP > .5 && S.v >= thr() && res('grad') >= 25; }
+/* why a tap would do nothing right now (shown by the engine next to a blocked guided target, and as the answer to a dud tap) */
+function aisWhy() {
+  if (canFire()) return '';
+  if (res('grad') < 25) return 'depolarisation block: pump the gradient up';
+  if (S.ap || g.t - S.lastAP <= .5) return 'refractory: Nav1.6 still inactivated';
+  if (lv('SCN8A') >= 2) return 'fires by itself above threshold';
+  return 'below threshold (' + Math.round(S.v) + ' / ' + Math.round(thr()) + ' mV): sum more inputs';
+}
+function spineWhy() {
+  if (S.inQ.length) return '';
+  if (lv('GRIA2') >= 2) return 'responds to glutamate by itself';
+  return S.inputOn ? 'no glutamate waiting: watch for the next input' : 'no input yet';
+}
+function boutonWhy() {
+  if (S.apWait.length) return '';
+  if (lv('CACNA1A') >= 2) return 'releases by itself when a spike arrives';
+  return S.spikes.length ? 'spike on its way down the axon…' : 'no spike at the terminal yet';
+}
 function addGrad(n) { g.res.add('grad', n); }
 function tauM() { return S.stats.ap ? 5 : 9; }
 
@@ -287,10 +328,10 @@ function presynArrive() {
 }
 function thetaBurst(manual) {
   if (!S.ltpOn) return;
-  if (S.thN || g.t - S.thLast <= 1.4) { if (manual) g.floatText(PRE.x, PRE.y - 13, 'Burst in progress…', '#fff'); return; }
+  if (S.thN || g.t - S.thLast <= 1.4) return;       /* the engine shows the station's why() */
   S.thN = 4; S.thT = 0; S.stats.theta++;
   g.ring(PRE.x, PRE.y, C.other, 3, 14, .6);
-  if (S.stats.theta === 1) g.floatText(PRE.x, PRE.y - 13, 'theta burst: 4 spikes in quick succession', C.other);
+  g.floatText(PRE.x, PRE.y - 13, S.stats.theta === 1 ? 'theta burst: 4 spikes in quick succession' : 'theta burst ×4', C.other);
 }
 function consolidate() {
   S.nucTx = true; g.learn('n_gene');
@@ -311,7 +352,7 @@ function updTheta(dt) {
   if (S.thT <= 0) { S.thT = .2; presynArrive(); if (--S.thN === 0) S.thLast = g.t; }
 }
 function takeInput(manual) {
-  if (!S.inQ.length) { if (manual) { g.floatText(st.spine.x, st.spine.y - 10, 'No glutamate yet — wait for the presynaptic spike', P.bad); CG.sfx('bad'); } return; }
+  if (!S.inQ.length) return;            /* a tap now does nothing: the engine shows spineWhy() */
   S.inQ.shift();
   const amp = 1.75 * res('ampa') * (S.barrage > 0 ? .6 : 1) * (S.burst && S.burst.on ? 1.5 : 1);
   S.inj += amp; S.lastIn = g.t; addGrad(-.6); S.stats.epsp++; S.marks.push({ t: g.t, k: 'e' });
@@ -319,7 +360,7 @@ function takeInput(manual) {
   ions(4, C.na, { x: -72, y: hy - 1.5 }, { x: -72, y: hy + 6 }, .55, .45, 4);
   const p = g.token({ x: SPR.x, y: SPR.y, draw: (c, t) => blob(c, t.x, t.y, Math.max(.7, 4.5 * g.px), C.na) });
   along(p, SPINE_PATH.slice(1), 55).fade(.2).die();
-  if (S.stats.epsp === 1) g.floatText(st.spine.x, st.spine.y - 12, '+' + amp.toFixed(0) + ' mV EPSP', C.na);
+  if (manual || S.stats.epsp === 1) g.floatText(st.spine.x, st.spine.y - 12, '+' + amp.toFixed(0) + ' mV EPSP' + (S.stats.epsp === 1 ? ' (AMPA receptors open, Na⁺ in)' : ''), C.na);
   g.learn('n_receptors');
 }
 function spineR() { return 10 * (1 + .045 * (res('ampa') - 4)); }
@@ -328,15 +369,10 @@ function spineTop() { return PRE.y + PRE.r + .5; }                  // 20 nm cle
 /* ---------- 2. the action potential ---------- */
 const EV = [{ t: .35, x: 49 }, { t: .55, x: 119 }, { t: .75, x: 177 }, { t: .85, x: 188, hide: 1 }, { t: 1.45, x: 207 }, { t: 1.75, x: BX.x, end: 1 }];
 function fire(manual) {
-  if (!canFire()) {
-    if (manual) {
-      const why = res('grad') < 25 ? 'Depolarisation block: the Na⁺/K⁺ gradient has run down' : S.ap || g.t - S.lastAP <= .5 ? 'Refractory: Nav channels are still inactivated' : 'Below threshold (' + Math.round(thr()) + ' mV) — sum more inputs';
-      g.floatText(st.ais.x, st.ais.y - 6, why, P.bad); CG.sfx('bad');
-    }
-    return;
-  }
+  if (!canFire()) { if (manual) CG.sfx('bad'); return; }      /* the engine shows aisWhy() */
   S.ap = { t: 0, v0: S.v }; S.lastAP = g.t; S.inj = 0; S.injI = 0; S.stats.ap++; addGrad(-2);
   S.spikes.push({ t: 0, ev: 0 }); S.bapT = 0;
+  if (manual) g.floatText(st.ais.x, st.ais.y - 6, 'Spike! Nav1.6 open · −2 % gradient', C.na);
   if (S.barrage > 0) S.barAP++;
   for (let i = 0; i < 6; i++) { const x = U.rand(AIS.x1, AIS.x2); ions(1, C.na, { x, y: AY - 2.6 }, { x, y: AY }, .25, .32, .3, i * .02); }
   for (let i = 0; i < 5; i++) { const x = U.rand(AIS.x1, AIS.x2); ions(1, C.k, { x, y: AY }, { x, y: AY + 2.8 }, .35, .32, .3, .15 + i * .03); }
@@ -397,10 +433,9 @@ function apArrives() {
   S.stats.arrive++; g.learn('n_myelin');
   g.ring(BX.x, BX.y, C.na, .3, 3, .5);
   if (S.apWait.length < 3) S.apWait.push(g.t);
-  if (lv('CACNA1A') >= 2) g.after(.05, () => release(false));
 }
 function release(manual) {
-  if (!S.apWait.length) { if (manual) { g.floatText(st.bouton.x, st.bouton.y - 5, 'No spike here yet — the terminal is at rest', P.bad); CG.sfx('bad'); } return; }
+  if (!S.apWait.length) return;          /* the engine shows boutonWhy() */
   S.apWait.shift();
   ions(4, C.ca, { x: BTN.x + BTN.r + 1.5, y: BTN.y }, { x: BTN.x + BTN.r - 2.5, y: BTN.y }, .3, .35, 3);
   S.caT++;
@@ -410,6 +445,7 @@ function release(manual) {
     return;
   }
   g.res.add('rrp', -1); S.spent++;
+  if (manual && S.stats.rel > 0) g.floatText(st.bouton.x, st.bouton.y - 6, '−1 vesicle: glutamate released', C.glu);
   const slot = Math.round(res('rrp'));
   const vy = BTN.y + (slot - 2.5) * 1.25, vx = BTN.x + BTN.r - .55;
   const v = g.token({ x: vx, y: vy, draw: (c, t) => ves(c, t.x, t.y, .5 * Math.max(.2, t.a), C.glu) });
@@ -617,10 +653,12 @@ CG.registerLevel({
   shopTitle: 'Genome', shopSub: 'Upgrades are <b>genes</b>, transcribed in the nucleus and translated in the soma (some mRNAs, like <i>CAMK2A</i>, in the dendrites). Everything for the axon terminal must then be <b>carried ~1 cm down the axon</b> by motor proteins — it arrives late.',
   intro: `<p>You are one <b>pyramidal neuron</b> in the human cerebral cortex. Your cell body is about <b>20–25 µm</b> across; your axon runs on for about a <b>centimetre</b> to another cortical area.</p>
     <p>Your job is to <b>relay signals</b>: catch glutamate at your dendritic spines, add the small voltage bumps together, fire an <b>action potential</b> when you cross threshold, and release glutamate onto the next neuron. Then pay the bill: every spike costs <b>ATP</b> to pump ions back and recycle vesicles.</p>
-    <ul><li><b>Click machines</b> (proteins) when they show a yellow marker. The trace at the top-left is your membrane potential, like a recording electrode in your soma.</li>
+    <ul><li><b>✋ Hand-run machines</b> need a tap for every run — the yellow <b>!</b> shows which are ready. After you have run one by hand a few times, the gene that automates it unlocks.</li>
+    <li><b>⚙ Automatic machines</b> then keep working by themselves, but slowly. <b>Tap them to hurry.</b></li>
+    <li>The trace at the top-left is your membrane potential, like a recording electrode in your soma.</li>
     <li><b>Two ATP pools:</b> ATP cannot diffuse a centimetre, so the far terminal lives on its own <b>local mitochondria</b>.</li>
     <li>Use <b>Genome</b> (right) to express genes. Things for the terminal must travel down the axon on kinesin motors — plan ahead.</li>
-    <li>Drag to pan, scroll or pinch to zoom. The two framed boxes are <b>magnified ×25</b> views of real synapses. The <b>view buttons</b> beside the trace jump between input, soma, axon and terminal — they light up where something needs you.</li></ul>
+    <li>Drag to pan, scroll or pinch to zoom. The two framed boxes are <b>magnified ×25</b> views of real synapses. The <b>view buttons</b> beside the trace jump between input, soma, axon and terminal — an orange dot means a machine there waits for your tap, a green dot means you can hurry one.</li></ul>
     <p style="color:#93a4bf;font-size:13px">Time is stretched or squeezed differently for every process: a real action potential lasts ~1 ms (here ~0.5 s), real axonal transport over 1 cm takes ~½ hour (fast) to days (slow) (here ~30–60 s). Ion stoichiometries, locations and protein names are real.</p>`,
 
   phase() {
@@ -638,7 +676,7 @@ CG.registerLevel({
       txQ: [], tx: null, tl: [], ship: [], dynT: 4,
       nucSig: 0, nucTx: false, consol: false,
       tut: true, tutDone: false, barrage: 0, barEnd: -99, barAP: 0, ipT: 8, isch: false, ischT: 0, exc: false, exGlu: 0, exGT: 0, caLoad: 0, excCleared: 0, burst: null, trainDone: false,
-      rbc: 0, stats: { imp: 0, ox: 0, atp: 0, epsp: 0, ap: 0, arrive: 0, rel: 0, fail: 0, lost: 0, missed: 0, endo: 0, refill: 0, cleared: 0, pump: 0, coinc: 0, ltp: 0, theta: 0, genes: 0, cargo: 0, mitoShip: 0, excHits: 0 },
+      rbc: 0, stats: { taps: 0, imp: 0, ox: 0, atp: 0, epsp: 0, ap: 0, arrive: 0, rel: 0, fail: 0, lost: 0, missed: 0, endo: 0, refill: 0, cleared: 0, pump: 0, coinc: 0, ltp: 0, theta: 0, genes: 0, cargo: 0, mitoShip: 0, excHits: 0 },
     });
     g.res.def('atp', { name: 'ATP · soma', short: 'ATP', v: 40, cap: 300, color: C.atp, desc: 'ATP in the cell body and dendrites, made by the soma\'s mitochondria. Pays for ion pumping, gene expression and shipping. A cortical neuron burns billions of ATP molecules per second.' })
       .def('atpT', { name: 'ATP · terminal', short: 'ATP (terminal)', v: 20, cap: 40, color: '#ffc04d', desc: 'ATP inside the axon terminal, ~1 cm from the soma. ATP cannot diffuse that far before it is used, so the terminal depends on its own docked mitochondria and on local glycolysis (the only source in the many boutons that lack a mitochondrion).' })
@@ -654,8 +692,8 @@ CG.registerLevel({
       draw(c, s) { const n = Math.min(3, lv('SLC2A3')); for (let i = 0; i < n; i++) D.transporter(c, s.x - .15 * i, s.y + (i - (n - 1) / 2) * 1.7, Math.PI + .21, 1.3, P.glucose, s.jobs.length > i); },
       info: { title: 'GLUT3 (SLC2A3) — neuronal glucose transporter', sub: 'Soma & dendrite membrane · facilitated diffusion', body: 'Lets glucose slide down its concentration gradient into the neuron, no ATP needed. Glucose crosses the capillary wall first through GLUT1 in endothelial cells, then the narrow extracellular space, then GLUT3.',
         facts: ['GLUT3 has a high affinity (K<sub>m</sub> ≈ 1–3 mM) — well suited to the ~1–2 mM glucose in brain extracellular fluid, lower than in blood (~5 mM).', 'Neurons store almost no glycogen; the small brain glycogen reserve sits in astrocytes.', 'The adult brain consumes ~120 g of glucose per day.'],
-        game: 'Uptake waits for your click until you express more SLC2A3.', live: () => [['Glucose in soma', Math.floor(res('glc')) + ' / ' + g.res.cap('glc')], ['Blood supply', S.isch ? 'reduced (ischemia)' : 'normal']] } });
-    proc(st.glut3, { cap: () => lv('SLC2A3'), time: () => lv('SLC2A3') >= 3 ? .8 : 1.1, rate: () => S.isch ? .4 : 1, auto: () => lv('SLC2A3') >= 2,
+        game: 'One tap = one glucose in, until more SLC2A3 makes uptake automatic (slow on its own; taps hurry it). Real GLUT3 moves glucose continuously, driven only by the concentration gradient.', live: () => [['Glucose in soma', Math.floor(res('glc')) + ' / ' + g.res.cap('glc')], ['Blood supply', S.isch ? 'reduced (ischemia)' : 'normal']] } });
+    proc(st.glut3, { lvl: () => lv('SLC2A3'), cap: () => lv('SLC2A3'), time: () => lv('SLC2A3') >= 3 ? .8 : 1.1, tapMsg: () => '+1 glucose coming in', tapCol: P.glucose, rate: () => S.isch ? .4 : 1, auto: () => lv('SLC2A3') >= 2,
       can: () => res('glc') + st.glut3.jobs.length >= g.res.cap('glc') ? 'Soma is full of glucose — burn some' : true,
       start() {}, finish() {
         const s = st.glut3, t = g.token({ x: s.x - 4, y: s.y + U.rand(-1, 1), draw: (c, t) => D.glucose(c, t.x, t.y, Math.max(.45, 3.5 * g.px), t.age * 2) });
@@ -672,8 +710,8 @@ CG.registerLevel({
       badge: () => S.isch ? 'no O₂' : '',
       info: () => ({ title: 'Mitochondria — oxidative phosphorylation', sub: 'Soma · ~0.5 µm wide, 1–2 µm long (drawn to scale)', body: 'Glycolysis in the cytosol splits glucose into two pyruvate (+2 ATP). Pyruvate enters the mitochondrion, is burned in the TCA cycle, and the respiratory chain passes its electrons to <b>oxygen</b>, pumping protons; ATP synthase turns the proton flow into ATP. Neurons rely heavily on this — and so are among the first cells to fail when oxygen runs out.',
         facts: ['About <b>30 ATP per glucose</b> with oxygen (theoretical ~30–32), versus <b>2</b> without (glycolysis → lactate).', 'The brain is ~2 % of body mass but uses ~20 % of the body\'s resting oxygen and energy.', 'PGC-1α (gene <i>PPARGC1A</i>) drives the making of new mitochondria via NRF1 and TFAM.'],
-        game: 'One click = one glucose fully burned (glycolysis + respiration) → +30 ATP tokens. During ischemia only 2.', live: () => [['Yield now', S.isch ? '2 ATP / glucose (no O₂)' : '30 ATP / glucose'], ['Glucose burned', S.stats.ox]] }) });
-    proc(st.mito, { cap: () => lv('PGC') >= 3 ? 2 : 1, time: () => 2.6, auto: () => lv('PGC') >= 2, autoCan: () => res('atp') < g.res.cap('atp') - 30,
+        game: 'One tap = one glucose fully burned (glycolysis + respiration) → +30 ATP tokens; during ischemia only 2. After PPARGC1A it runs by itself (slowly; taps hurry it). Real mitochondria burn fuel nonstop, paced by how much ADP the cell produces.', live: () => [['Yield now', S.isch ? '2 ATP / glucose (no O₂)' : '30 ATP / glucose'], ['Glucose burned', S.stats.ox]] }) });
+    proc(st.mito, { lvl: () => lv('PGC'), cap: () => lv('PGC') >= 3 ? 2 : 1, time: () => 2.6, auto: () => lv('PGC') >= 2, autoCan: () => res('atp') < g.res.cap('atp') - 30, tapMsg: () => '−1 glucose → burning', tapCol: '#ff9d5c',
       can: () => res('glc') < 1 ? 'No glucose — import some at GLUT3' : true,
       start() { g.res.add('glc', -1); const a = st.glut3, m = st.mito, t = g.token({ x: a.x + 2, y: a.y, draw: (c, t) => D.glucose(c, t.x, t.y, Math.max(.45, 3.5 * g.px), t.age * 2) }); t.to(m.x, m.y, .6).fade(.2).die(); },
       finish() {
@@ -686,9 +724,9 @@ CG.registerLevel({
       draw(c, s) { const n = Math.min(3, lv('ATP1A3')); for (let i = 0; i < n; i++) D.pump(c, s.x + .1 * i, s.y + (i - (n - 1) / 2) * 1.7, Math.PI - .21, 1.2, s.jobs.length > i ? '#ffd54a' : '#ff9f43'); },
       info: { title: 'Na⁺/K⁺-ATPase (α3 = ATP1A3)', sub: 'Plasma membrane everywhere · P-type pump', body: 'For each ATP it hydrolyses, the pump throws <b>3 Na⁺ out</b> and brings <b>2 K⁺ in</b>. It recharges the gradients that every EPSP and every action potential run down. α3 is the neuron-specific catalytic subunit; it is recruited mainly when internal Na⁺ climbs during heavy activity.',
         facts: ['Restoring ion gradients after signalling is estimated to take roughly half or more of the ATP used by grey matter — making this pump the brain\'s biggest energy consumer.', 'An action potential in a cortical neuron is estimated to cost on the order of 10⁸ ATP.', 'Mutations in <i>ATP1A3</i> cause rapid-onset dystonia-parkinsonism and alternating hemiplegia of childhood.', 'The 3:2 charge imbalance makes the pump slightly electrogenic (a few mV).'],
-        game: 'One click = 4 ATP → +8 % gradient. Real per-spike changes in ion concentration are tiny in the soma; the game exaggerates them so the bill is visible. Real pumps run continuously on their own; clicking them is a game device.',
+        game: 'One click = 4 ATP → +8 % gradient. Real per-spike changes in ion concentration are tiny in the soma; the game exaggerates them so the bill is visible. Real pumps run continuously on their own; tapping them (✋ by hand, or ⚙ to hurry once ATP1A3 automates them) is a game device.',
         live: () => [['Gradient', Math.round(res('grad')) + ' %'], ['Resting potential now', Math.round(restV()) + ' mV']] } });
-    proc(st.nak, { cap: () => lv('ATP1A3'), time: () => 1.2, auto: () => lv('ATP1A3') >= 2, autoCan: () => res('grad') < 96 && res('atp') >= 6,
+    proc(st.nak, { lvl: () => lv('ATP1A3'), cap: () => lv('ATP1A3'), time: () => 1.2, auto: () => lv('ATP1A3') >= 2, autoCan: () => res('grad') < 96 && res('atp') >= 6, tapMsg: () => '−4 ATP: pumping', tapCol: '#ffd08a',
       can: () => res('grad') >= 99.5 ? 'Gradient is fully charged' : res('atp') < 4 ? 'Needs 4 ATP' : true,
       start() { g.res.add('atp', -4); }, finish() {
         const s = st.nak; addGrad(8); S.stats.pump++;
@@ -716,11 +754,12 @@ CG.registerLevel({
 
     /* ================= input synapse (magnified inset) ================= */
     mk({ id: 'spine', name: 'Dendritic spine: AMPA & NMDA receptors', short: 'Input spine', upgrade: 'GRIA2', x: -72, y: -60, r: 8, labelDy: 6,
-      draw() {}, ready: () => lv('GRIA2') < 2 && S.inQ.length > 0, onClick: () => takeInput(true),
+      draw() {}, ready: () => lv('GRIA2') < 2 && S.inQ.length > 0, why: spineWhy, onClick: () => { const h = lv('GRIA2') >= 2 && S.inQ.length; takeInput(true); if (h) tapFx(st.spine, true); },
+      mode: () => lv('GRIA2') >= 2 ? 'auto' : 'hand', canHurry: () => lv('GRIA2') >= 2 && S.inQ.length > 0,
       badge: () => S.inQ.length ? S.inQ.length + ' glu' : '',
       info: () => ({ title: 'Dendritic spine — the input synapse', sub: 'Magnified ×25 · head ~0.5–1 µm · cleft ~20 nm', body: 'An axon from another pyramidal neuron ends on this spine. Glutamate released into the 20 nm cleft binds <b>AMPA receptors</b> (GluA1/GluA2 tetramers): they open within a millisecond and Na⁺ rushes in, giving an excitatory postsynaptic potential (EPSP). <b>NMDA receptors</b> (GluN1 + GluN2A/B) bind glutamate too, but their pore is plugged by Mg²⁺ — unless the membrane is already depolarised, e.g. by the neuron\'s own action potential spreading back into the dendrite. Then Ca²⁺ enters: the coincidence detector of learning.',
         facts: ['A single synapse makes an EPSP of only ~0.2–1 mV at the soma; reaching threshold (~15 mV above rest) needs many inputs arriving together (spatial and temporal summation).', 'Pyramidal neurons carry ~1–3 spines per µm of dendrite — thousands to tens of thousands in total.', 'NMDA receptors also need a co-agonist (glycine or D-serine) to open.', 'The postsynaptic density (PSD) is a ~30–50 nm thick protein mat anchoring receptors; PSD-95 is its main scaffold.'],
-        game: 'One click = a volley of glutamate from ~10 synchronised inputs onto this branch (≈ ' + (1.75 * res('ampa')).toFixed(0) + ' mV at the soma). In reality receptors open by themselves within ~1 ms; you click until GRIA2 is expressed. 1 AMPA glyph ≈ 5 receptors.',
+        game: 'One click = a volley of glutamate from ~10 synchronised inputs onto this branch (≈ ' + (1.75 * res('ampa')).toFixed(0) + ' mV at the soma). In reality receptors open by themselves within ~1 ms; here you tap until GRIA2 is expressed, after which the spine responds on its own after a short game delay (a tap makes it respond at once). 1 AMPA glyph ≈ 5 receptors.',
         live: () => [['Glutamate waiting', S.inQ.length], ['EPSP size', (1.75 * res('ampa') * (S.barrage > 0 ? .6 : 1)).toFixed(1) + ' mV'], ['AMPA receptors', '≈ ' + res('ampa') * 5], ['Spare receptors (endosome)', '≈ ' + S.reserve * 5]] }) });
     mk({ id: 'camk', name: 'CaMKII holoenzyme', short: 'CaMKII', upgrade: 'CAMK2A', x: -76, y: -55, r: 2.4, labelDy: 4, draw() {},
       info: () => ({ title: 'CaMKII — the memory kinase', sub: 'Spine head · 12-subunit holoenzyme', body: 'Ca²⁺ entering through NMDA receptors binds calmodulin, which switches on CaMKII. Neighbouring subunits of the ring phosphorylate each other on <b>Thr286</b>; once phosphorylated, a subunit stays active even after Ca²⁺ is gone — a molecular memory of the event. Active CaMKII binds GluN2B and phosphorylates AMPA-receptor auxiliary proteins (TARPs such as stargazin) and GluA1 (Ser831), trapping more AMPA receptors in the synapse.',
@@ -729,11 +768,13 @@ CG.registerLevel({
         live: () => [['Active subunits', Math.floor(S.camk) + ' / 12'], ['Spine Ca²⁺', Math.round(S.spCa) + ' %'], ['Coincidences so far', S.stats.coinc]] }) });
     mk({ id: 'astroIn', name: 'Astrocyte process (EAAT2)', short: 'astrocyte', x: -92, y: -71, r: 4, noLabel: true,
       draw() {}, ready: () => S.exGlu > 0 && !st.astroIn.busy, badge: () => S.exGlu ? S.exGlu + ' glu' : '',
-      onClick() { const s = st.astroIn; if (S.exGlu <= 0) { g.floatText(s.x, s.y - 5, 'Glutamate already cleared', '#fff'); return; } if (s.busy) return; s.busy = true; g.after(.45, () => { s.busy = false; clearExGlu(); }); },
+      why: () => S.exGlu <= 0 ? (S.exc ? 'no excess glutamate right now' : 'clears glutamate by itself') : st.astroIn.busy ? 'pumping…' : '',
+      onClick() { const s = st.astroIn; if (S.exGlu <= 0 || s.busy) return; s.busy = true; g.floatText(s.x, s.y - 5, 'EAAT2: −1 glutamate', C.astro); g.after(.45, () => { s.busy = false; clearExGlu(); }); },
       info: { title: 'Perisynaptic astrocyte process', sub: 'Wraps the synapse · EAAT2 (GLT-1) and EAAT1 (GLAST)', body: 'Fine astrocyte processes hug most cortical synapses ("tripartite synapse"). Their glutamate transporters pull glutamate out of the cleft within milliseconds, keeping signals sharp and preventing glutamate from spilling over and over-activating NMDA receptors.',
         facts: ['Each glutamate is co-transported with 3 Na⁺ and 1 H⁺, while 1 K⁺ goes out — the astrocyte\'s Na⁺ gradient powers uptake.', 'EAAT2 (SLC1A2) accounts for most glutamate uptake in the forebrain.'], game: 'Works automatically — only during the excitotoxicity event can you help it by clicking.' } });
     mk({ id: 'pre', name: 'Presynaptic bouton (another neuron)', short: 'pre', x: PRE.x, y: PRE.y + 2, r: 5.5, noLabel: true, draw() {},
-      ready: () => S.ltpOn && !S.thN && g.t - S.thLast > 1.4, onClick: () => thetaBurst(true), badge: () => S.ltpOn ? (S.thN ? 'θ…' : 'θ') : '',
+      ready: () => S.ltpOn && !S.thN && g.t - S.thLast > 1.4, onClick: () => thetaBurst(true),
+      why: () => !S.ltpOn ? 'another neuron: it fires by itself' : S.thN ? 'burst in progress…' : g.t - S.thLast <= 1.4 ? 'electrode recharging…' : '', badge: () => S.ltpOn ? (S.thN ? 'θ…' : 'θ') : '',
       info: { title: 'Presynaptic bouton of another neuron', sub: 'Input · drawn in lavender to show it is not your cell', body: 'One of the thousands of axons that contact your dendrites. When its own action potential arrives, it releases a vesicle of glutamate into the cleft above your spine.', facts: ['Each of your inputs is unreliable: individual cortical synapses release a vesicle on only ~10–50 % of spikes.'], game: 'Input timing is generated by the game (faster during the train). During the LTP objective you trigger theta bursts (4 inputs at ~100 Hz) here, as an experimenter would with a stimulating electrode; in real theta-burst stimulation such bursts repeat ~5 times per second, here you pace them by clicking.' } });
 
     /* ================= axon ================= */
@@ -741,11 +782,12 @@ CG.registerLevel({
       draw(c, s) {     /* above threshold: the trigger zone lights up (flat yellow band + dashed rim) */
         if (S.v >= thr() && !S.ap) { const h = minW(2.6, 14), p = .5 + .5 * Math.sin(g.t * 10); c.fillStyle = `rgba(255,213,74,${.35 + .25 * p})`; c.beginPath(); c.roundRect(AIS.x1 - .5, AY - h / 2, AIS.x2 - AIS.x1 + 1, h, h / 2); c.fill(); c.setLineDash([5 * g.px, 4 * g.px]); c.strokeStyle = INK; c.lineWidth = ow(1.5); c.stroke(); c.setLineDash([]); }
       },
-      ready: () => lv('SCN8A') < 2 && canFire(), onClick: () => fire(true),
+      ready: () => lv('SCN8A') < 2 && canFire(), why: aisWhy, onClick: () => { const h = lv('SCN8A') >= 2 && canFire(); fire(true); if (h) tapFx(st.ais, true); },
+      mode: () => lv('SCN8A') >= 2 ? 'auto' : 'hand', canHurry: () => lv('SCN8A') >= 2 && canFire(),
       badge: () => S.ap ? 'AP!' : '',
       info: () => ({ title: 'Axon initial segment — the trigger zone', sub: '~20–60 µm long (drawn 32 µm) · just past the axon hillock', body: 'All the dendritic inputs funnel through the soma to this short stretch of axon, which is packed with <b>Nav1.6 sodium channels</b> held in place by <b>ankyrin-G</b> and βIV-spectrin on a periodic actin–spectrin scaffold. When V<sub>m</sub> here reaches ≈ −55 mV, Nav channels open, Na⁺ floods in and drives V<sub>m</sub> to ≈ +30 mV. Within ~1 ms they <b>inactivate</b>, and voltage-gated K⁺ channels (Kv1 at the AIS, with BK and other Kv channels) repolarise the membrane; Kv7 (M-current) channels there mainly set excitability and threshold. Until Nav channels recover, the axon is refractory.',
         facts: ['Nav channel density at the AIS is estimated at ~3- to ~50-fold that of the soma (the figure is still debated).', 'Nav1.6 (<i>SCN8A</i>) activates at more negative voltages than Nav1.2 — so the spike starts here.', 'The AIS also acts as a filter that keeps dendritic proteins out of the axon.', 'An action potential lasts ~1 ms; pyramidal neurons can briefly fire at > 100 Hz.'],
-        game: 'Each spike is slowed ~500× so you can see the waveform. Real Nav channels need no click; you click until SCN8A is expressed.',
+        game: 'Each spike is slowed ~500× so you can see the waveform. Real Nav channels open the instant threshold is reached and need no tap; here you tap until SCN8A is expressed, then it fires on its own after a short game delay (a tap fires at once).',
         live: () => [['V<sub>m</sub>', Math.round(S.v) + ' mV'], ['Threshold now', Math.round(thr()) + ' mV' + (g.t - S.lastAP < 1 ? ' (relative refractory)' : '')], ['Spikes fired', S.stats.ap]] }) });
     mk({ id: 'hill', name: 'Axon hillock & transport gate', short: 'hillock', x: 7.4, y: 14.6, r: 1.6, noLabel: true, draw() {},
       info: { title: 'Axon hillock', sub: 'Where the axon leaves the soma', body: 'A cone of cytoplasm free of Nissl substance, where microtubules bundle into the axon. Cargo bound for the axon is loaded onto kinesin motors here; the axon initial segment just beyond acts as a selective filter.', facts: ['In the axon all microtubules point plus-end-out, so kinesins (plus-end motors) carry cargo away from the soma and dynein brings cargo back. Dendrites have mixed microtubule orientation.'] } });
@@ -771,29 +813,28 @@ CG.registerLevel({
     mk({ id: 'bxReal', name: 'Terminal bouton (true size)', short: 'bouton', x: BX.x, y: BX.y, r: 1.4, labelDy: 6, draw() {},
       info: { title: 'Axon terminal bouton — at true size', sub: '~1 µm · magnified ×25 in the inset to the right', body: 'Cortical axons release glutamate from thousands of swellings ("boutons"), most of them en passant along the axon, some at branch ends like this one. Each holds ~100–200 synaptic vesicles and often a mitochondrion.', facts: ['Roughly a third to a half of cortical boutons contain a mitochondrion.', 'Boutons are spaced every few µm along cortical axons.'] } });
     mk({ id: 'bouton', name: 'Active zone: Cav2.1 + SNARE fusion', short: 'Active zone', upgrade: 'CACNA1A', x: BTN.x + BTN.r - 1.2, y: BTN.y, r: 3.2, labelDy: 18,
-      draw() {}, ready: () => lv('CACNA1A') < 2 && S.apWait.length > 0, onClick: () => release(true), badge: () => S.apWait.length ? 'spike!' : '',
+      draw() {}, ready: () => lv('CACNA1A') < 2 && S.apWait.length > 0, why: boutonWhy, onClick: () => { const h = lv('CACNA1A') >= 2 && S.apWait.length; release(true); if (h) tapFx(st.bouton, true); },
+      mode: () => lv('CACNA1A') >= 2 ? 'auto' : 'hand', canHurry: () => lv('CACNA1A') >= 2 && S.apWait.length > 0, badge: () => S.apWait.length ? 'spike!' : '',
       info: () => ({ title: 'Active zone — where vesicles fuse', sub: 'Presynaptic membrane facing the cleft', body: 'The arriving spike opens <b>Cav2.1 (P/Q-type)</b> Ca²⁺ channels clustered right next to docked vesicles. Ca²⁺ rises to tens of µM in nanodomains and binds <b>synaptotagmin-1</b> on the vesicle. The SNARE proteins — <b>syntaxin-1</b> and <b>SNAP-25</b> on the plasma membrane, <b>VAMP2 (synaptobrevin)</b> on the vesicle — are already partly zipped (helped by Munc18-1 and Munc13-1, held by complexin). Ca²⁺-bound synaptotagmin releases the clamp: the SNAREs zip fully and the membranes fuse in well under a millisecond.',
         facts: ['A vesicle is ~40 nm wide and holds a few thousand glutamate molecules.', 'The readily releasable pool is ~5–10 vesicles per active zone; a cortical synapse releases on only a fraction of spikes.', 'Botulinum toxin A cleaves SNAP-25 and tetanus toxin cleaves VAMP2 — both block release.', 'Nobel Prize 2013 (Rothman, Schekman, Südhof) for the vesicle-fusion machinery.'],
-        game: 'You click to open Cav2.1 until CACNA1A is expressed (and shipped!); real channels are opened by the spike itself. Here every spike that finds a primed vesicle releases exactly 1 — real cortical synapses release on only ~10–50 % of spikes.',
+        game: 'You tap to open Cav2.1 until CACNA1A is expressed (and shipped!); then release follows each spike after a short game delay (a tap releases at once). Real channels are opened by the spike itself within a millisecond. Here every spike that finds a primed vesicle releases exactly 1 — real cortical synapses release on only ~10–50 % of spikes.',
         live: () => [['Spike waiting', S.apWait.length ? 'yes' : 'no'], ['Ready vesicles', Math.floor(res('rrp'))], ['Released / failures', S.stats.rel + ' / ' + S.stats.fail]] }) });
     mk({ id: 'endo', name: 'Endocytosis: clathrin + dynamin', short: 'Endocytosis', upgrade: 'DNM1', x: 256.5, y: 9.2, r: 2.4, labelDy: 6,
       draw() {}, badge: () => S.spent || '',
       info: { title: 'Vesicle recycling — endocytosis', sub: 'Periactive zone around the active zone', body: 'After fusion the vesicle membrane is part of the plasma membrane. It is retrieved by endocytosis: adaptor AP-2 and <b>clathrin</b> form a coated pit, <b>dynamin-1</b> (a GTPase) assembles a collar and pinches it off, and Hsc70 strips the clathrin coat using ATP. Faster clathrin-independent "ultrafast" endocytosis also exists.',
         facts: ['Clathrin-mediated endocytosis takes ~10–20 s; ultrafast endocytosis ~50–100 ms.', 'A terminal has only ~100–200 vesicles; without recycling it would run dry within seconds of high-frequency firing.', 'Clathrin travels down the axon by slow axonal transport — days for a centimetre.'],
-        game: 'One click = one vesicle retrieved, −1 terminal ATP. DNM1·CLTC (expressed and shipped by slow transport) automates it.' } });
-    proc(st.endo, { cap: () => lv('DNM1') >= 2 ? 2 : 1, time: () => 1.8, auto: () => lv('DNM1') >= 2, autoCan: () => st.endo.jobs.length < 1,
+        game: 'One tap = one vesicle retrieved, −1 terminal ATP. DNM1·CLTC (expressed and shipped by slow transport) makes it automatic but slow; taps hurry it. Real endocytosis follows release by itself.' } });
+    proc(st.endo, { lvl: () => lv('DNM1'), cap: () => lv('DNM1') >= 2 ? 2 : 1, time: () => 1.8, tapMsg: () => '−1 terminal ATP: retrieving', tapCol: '#ffc04d', auto: () => lv('DNM1') >= 2, autoCan: () => st.endo.jobs.length < 1,
       can: () => S.spent < 1 ? 'No fused vesicle membrane to retrieve' : res('atpT') < 1 ? 'Terminal is out of ATP — ship mitochondria' : true,
       start() { S.spent--; g.res.add('atpT', -1); }, finish() { S.empty++; S.stats.endo++; } });
-    boostable(st.endo, () => S.spent);
     mk({ id: 'vglut', name: 'Refill & prime: VGLUT1 + V-ATPase', short: 'VGLUT1', upgrade: 'SLC17A7', x: 246, y: 13.5, r: 3.2, labelDy: 4,
       draw() {}, badge: () => S.empty || '',
       info: { title: 'Refilling vesicles — VGLUT1 and the V-ATPase', sub: 'Synaptic vesicle membrane', body: 'The vesicular <b>V-ATPase</b> uses ATP to pump protons into the vesicle; <b>VGLUT1</b> (<i>SLC17A7</i>) then uses that electrochemical gradient to load glutamate. Refilled vesicles are docked and primed by Munc13-1 and Munc18-1, after NSF (an ATPase) has pulled apart the old, spent SNARE complexes.',
         facts: ['VGLUT1 is the dominant vesicular glutamate transporter of cortical and hippocampal excitatory neurons; VGLUT2 dominates in thalamus and brainstem.', 'Vesicular glutamate reaches ~100 mM or more.'],
-        game: 'One click = 1 empty vesicle + 1 glutamate + 1.5 terminal ATP → 1 ready vesicle. SLC17A7 (fast transport) automates it.' } });
-    proc(st.vglut, { cap: () => lv('SLC17A7') >= 2 ? 2 : 1, time: () => 2.2, auto: () => lv('SLC17A7') >= 2, autoCan: () => st.vglut.jobs.length < 1,
+        game: 'One tap = 1 empty vesicle + 1 glutamate + 1.5 terminal ATP → 1 ready vesicle. SLC17A7 (fast transport) makes it automatic but slow; taps hurry it. Real vesicles refill on their own within seconds.' } });
+    proc(st.vglut, { lvl: () => lv('SLC17A7'), cap: () => lv('SLC17A7') >= 2 ? 2 : 1, time: () => 2.2, tapMsg: () => '−1 glutamate, −1.5 ATP: refilling', tapCol: C.glu, auto: () => lv('SLC17A7') >= 2, autoCan: () => st.vglut.jobs.length < 1,
       can: () => S.empty < 1 ? 'No empty vesicle — retrieve membrane first' : res('rrp') >= g.res.cap('rrp') ? 'Ready pool is full' : res('glu') < 1 ? 'No glutamate — wait for glutamine from the astrocyte' : res('atpT') < 1.5 ? 'Not enough terminal ATP' : true,
       start() { S.empty--; g.res.add('glu', -1); g.res.add('atpT', -1.5); }, finish() { g.res.add('rrp', 1); S.stats.refill++; } });
-    boostable(st.vglut, () => S.empty);
     mk({ id: 'tmito', name: 'Terminal mitochondria', short: 'Bouton mito', upgrade: 'MITO', x: BTN.x - 3, y: BTN.y + 7, r: 3, labelDy: 4,
       draw() {}, badge: () => '×' + S.tMito,
       info: () => ({ title: 'Mitochondria at the terminal', sub: 'Docked by syntaphilin · delivered by kinesin-1', body: 'ATP is used within milliseconds to seconds of being made and cannot diffuse a centimetre. The terminal therefore runs on <b>its own mitochondria</b>, which the soma must ship down the axon. Miro1 (<i>RHOT1</i>) — a Ca²⁺-sensing GTPase — and TRAK1 link them to kinesin-1; Ca²⁺ binding to Miro halts the kinesin motor, so mitochondria tend to stop where synapses are active.',
@@ -804,8 +845,8 @@ CG.registerLevel({
       draw() {}, badge: () => S.cleft || '',
       info: { title: 'Astrocyte — glutamate clearance and the glutamate–glutamine cycle', sub: 'Perisynaptic process · EAAT2 · glutamine synthetase', body: 'The astrocyte takes up released glutamate with <b>EAAT2</b> (and EAAT1), converts it to harmless <b>glutamine</b> with glutamine synthetase (using its own ATP), and releases it. The neuron imports glutamine and its mitochondrial <b>glutaminase</b> (<i>GLS</i>) turns it back into glutamate for VGLUT1.',
         facts: ['Neurons largely lack pyruvate carboxylase, so they cannot easily make new glutamate from glucose — they depend on astrocytes.', 'Glutamate in the cleft peaks near ~1 mM and is cleared within a few milliseconds.', 'Glutamine transporters of the SNAT family move glutamine between the cells (exactly which ones is still debated).'],
-        game: 'The astrocyte pays its own ATP (not counted). After the tutorial it works by itself; you can still click to speed it up.' } });
-    proc(st.astro, { cap: () => 1, time: () => .7, rate: () => S.isch ? .3 : 1, auto: () => !S.tut,
+        game: 'The astrocyte pays its own ATP (not counted). In the tutorial you tap it; afterwards it works by itself and a tap hurries it. Real astrocytes need no prompting.' } });
+    proc(st.astro, { cap: () => 1, time: () => .7, tapMsg: () => 'glutamate → glutamine', tapCol: C.gln, rate: () => S.isch ? .3 : 1, auto: () => !S.tut,
       can: () => S.cleft < 1 ? 'The cleft is clear' : true,
       start() { S.cleft--; const t = g.token({ x: BTN.x + BTN.r + .3, y: BTN.y + U.rand(-3, 3), draw: dotDraw(C.glu, .3) }); t.to(st.astro.x, st.astro.y + 1, .4).fade(.2).die(); },
       finish() {
@@ -836,18 +877,18 @@ CG.registerLevel({
     const tut = () => S.tutDone ? true : 'Learn the basic loop first (objective 11)';
     const plast = () => S.trainDone ? true : 'Plasticity comes last: relay the high-frequency train first';
     const term = () => S.termOpen ? true : 'Automate the soma first (objective 12) — then supply the far terminal';
-    const cost = arr => l => ({ atp: Math.round(arr[l] * 1.55 / 5) * 5 });
+    const cost = arr => l => ({ atp: Math.round(arr[l] * 1.3 / 5) * 5 });
     const auto = (first, more) => l => l === 2 ? first : more;
-    g.shop.add({ id: 'SLC2A3', gene: 'SLC2A3', title: 'GLUT3 glucose transporter', group: 'Energy (soma)', max: 3, level: 1, kind: 'soma', dest: 'glut3', col: '#58d68d', cost: cost([0, 0, 60, 110]), req: tut,
-      desc: auto('More GLUT3 in the soma membrane: glucose flows in <b>by itself</b>.', '+1 transporter: faster uptake.'), onBuy: express });
-    g.shop.add({ id: 'PGC', gene: 'PPARGC1A', title: 'PGC-1α: build more mitochondria', group: 'Energy (soma)', max: 3, level: 1, kind: 'nuc', col: '#ff9d5c', cost: cost([0, 0, 80, 150]), req: tut,
-      desc: auto('A transcriptional co-activator that switches on mitochondrial biogenesis (via NRF1 → TFAM): the soma\'s mitochondria burn glucose <b>automatically</b>.', 'More mitochondria: two glucose at a time.'), onBuy: express });
-    g.shop.add({ id: 'ATP1A3', gene: 'ATP1A3', title: 'Na⁺/K⁺-ATPase α3', group: 'Energy (soma)', max: 3, level: 1, kind: 'soma', dest: 'nak', col: '#ffb36b', cost: cost([0, 0, 70, 130]), req: () => S.geneTut ? true : tut(),
-      desc: auto('More pumps: the gradient is restored <b>automatically</b> (still 3 Na⁺ out, 2 K⁺ in per ATP).', 'Extra pumps: faster recovery after bursts.'), onBuy: express });
-    g.shop.add({ id: 'SCN8A', gene: 'SCN8A', title: 'Nav1.6 sodium channels', group: 'Signalling', max: 2, level: 1, kind: 'ais', col: C.na, cost: cost([0, 0, 90]), req: tut,
-      desc: () => 'More Nav1.6, anchored by ankyrin-G at the AIS: the neuron fires <b>by itself</b> whenever V<sub>m</sub> crosses threshold.', onBuy: express });
-    g.shop.add({ id: 'GRIA2', gene: 'GRIA2', title: 'GluA2 AMPA receptor subunit', group: 'Signalling', max: 2, level: 1, kind: 'spine', col: '#ffa94d', cost: cost([0, 0, 80]), req: tut,
-      desc: () => 'GluA2 (Q/R-edited, Ca²⁺-impermeable) assembles with GluA1 into the bulk of the spine\'s AMPA receptors: the spine responds to glutamate <b>on its own</b>.', onBuy: express });
+    g.shop.add({ id: 'SLC2A3', gene: 'SLC2A3', title: 'GLUT3 glucose transporter', group: 'Energy (soma)', max: 3, level: 1, kind: 'soma', dest: 'glut3', col: '#58d68d', cost: cost([0, 0, 60, 110]), req: handLock('imp', 5, 'Import glucose'),
+      desc: auto('More GLUT3 in the soma membrane: glucose flows in <b>by itself</b> — slowly; tap to hurry.', '+1 transporter: faster uptake on its own.'), onBuy: express });
+    g.shop.add({ id: 'PGC', gene: 'PPARGC1A', title: 'PGC-1α: build more mitochondria', group: 'Energy (soma)', max: 3, level: 1, kind: 'nuc', col: '#ff9d5c', cost: cost([0, 0, 80, 150]), req: handLock('ox', 4, 'Burn glucose'),
+      desc: auto('A transcriptional co-activator that switches on mitochondrial biogenesis (via NRF1 → TFAM): the soma\'s mitochondria burn glucose <b>automatically</b> — slowly; tap to hurry.', 'More mitochondria: two glucose at a time, faster on their own.'), onBuy: express });
+    g.shop.add({ id: 'ATP1A3', gene: 'ATP1A3', title: 'Na⁺/K⁺-ATPase α3', group: 'Energy (soma)', max: 3, level: 1, kind: 'soma', dest: 'nak', col: '#ffb36b', cost: cost([0, 0, 70, 130]), req: () => S.geneTut ? (S.stats.pump >= 3 ? true : 'Run the pump by hand first (' + S.stats.pump + '/3)') : tut(),
+      desc: auto('More pumps: the gradient is restored <b>automatically</b> — slowly; tap to hurry (still 3 Na⁺ out, 2 K⁺ in per ATP).', 'Extra pumps: faster recovery after bursts.'), onBuy: express });
+    g.shop.add({ id: 'SCN8A', gene: 'SCN8A', title: 'Nav1.6 sodium channels', group: 'Signalling', max: 2, level: 1, kind: 'ais', col: C.na, cost: cost([0, 0, 90]), req: handLock('ap', 5, 'Fire spikes'),
+      desc: () => 'More Nav1.6, anchored by ankyrin-G at the AIS: the neuron fires <b>by itself</b> shortly after V<sub>m</sub> crosses threshold (tap to fire at once).', onBuy: express });
+    g.shop.add({ id: 'GRIA2', gene: 'GRIA2', title: 'GluA2 AMPA receptor subunit', group: 'Signalling', max: 2, level: 1, kind: 'spine', col: '#ffa94d', cost: cost([0, 0, 80]), req: handLock('epsp', 6, 'Take inputs'),
+      desc: () => 'GluA2 (Q/R-edited, Ca²⁺-impermeable) assembles with GluA1 into the bulk of the spine\'s AMPA receptors: the spine responds to glutamate <b>on its own</b>, after a short delay (tap to respond at once).', onBuy: express });
     g.shop.add({ id: 'GRIA1', gene: 'GRIA1', title: 'GluA1 reserve receptors', group: 'Plasticity', max: 2, level: 0, kind: 'spine', col: '#ffd166', cost: cost([0, 65, 120]), req: plast,
       desc: () => '+3 units of GluA1-containing AMPA receptors waiting in the spine\'s recycling endosome — the receptors CaMKII inserts during LTP.', onBuy: express, onGrant: () => { S.reserve += 3; } });
     g.shop.add({ id: 'CAMK2A', gene: 'CAMK2A', title: 'More CaMKIIα (made in the dendrite)', group: 'Plasticity', max: 2, level: 0, kind: 'local', col: C.camk, cost: cost([0, 70, 110]), req: plast,
@@ -856,12 +897,12 @@ CG.registerLevel({
       desc: () => 'More kinesin-1 motors: +1 cargo can travel down the axon by fast transport at the same time. (Game simplification: one motor pool for all fast cargo — really, synaptic-vesicle precursors carrying VGLUT1 ride kinesin-3/KIF1A.)', onBuy: express });
     g.shop.add({ id: 'MITO', gene: 'RHOT1 · TRAK1', title: 'Ship a mitochondrion', group: 'Logistics', max: 4, level: 0, cost: cost([0, 60, 80, 100, 120]), req: term,
       desc: () => 'Miro1 + TRAK1 hook a mitochondrion onto kinesin-1. It walks ~1 cm, docks at the terminal and makes ATP there.', onBuy: shipMito });
-    g.shop.add({ id: 'CACNA1A', gene: 'CACNA1A', title: 'Cav2.1 (P/Q-type) Ca²⁺ channels', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'fast', col: C.ca, cost: cost([0, 0, 85]), req: term,
-      desc: () => 'Fast axonal transport (~1 cm). More Cav2.1 at the active zone: every arriving spike opens them <b>by itself</b> (in the game every spike then releases a vesicle if one is primed; real release is probabilistic).', onBuy: express });
-    g.shop.add({ id: 'SLC17A7', gene: 'SLC17A7', title: 'VGLUT1 vesicular glutamate transporter', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'fast', col: C.glu, cost: cost([0, 0, 75]), req: term,
-      desc: () => 'Fast transport on synaptic-vesicle precursors. Empty vesicles are refilled and primed <b>automatically</b>.', onBuy: express });
-    g.shop.add({ id: 'DNM1', gene: 'DNM1 · CLTC', title: 'Dynamin-1 + clathrin', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'slow', col: '#9b7bff', cost: cost([0, 0, 70]), req: term,
-      desc: () => 'Cytosolic proteins: they travel by <b>slow</b> axonal transport (takes longest). Vesicle membrane is retrieved <b>automatically</b>.', onBuy: express });
+    g.shop.add({ id: 'CACNA1A', gene: 'CACNA1A', title: 'Cav2.1 (P/Q-type) Ca²⁺ channels', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'fast', col: C.ca, cost: cost([0, 0, 85]), req: () => term() !== true ? term() : handLock('rel', 5, 'Release glutamate')(),
+      desc: () => 'Fast axonal transport (~1 cm). More Cav2.1 at the active zone: every arriving spike opens them <b>by itself</b>, after a short delay — tap to release at once (in the game every spike then releases a vesicle if one is primed; real release is probabilistic).', onBuy: express });
+    g.shop.add({ id: 'SLC17A7', gene: 'SLC17A7', title: 'VGLUT1 vesicular glutamate transporter', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'fast', col: C.glu, cost: cost([0, 0, 75]), req: () => term() !== true ? term() : handLock('refill', 4, 'Refill vesicles')(),
+      desc: () => 'Fast transport on synaptic-vesicle precursors. Empty vesicles are refilled and primed <b>automatically</b> — slowly; tap to hurry.', onBuy: express });
+    g.shop.add({ id: 'DNM1', gene: 'DNM1 · CLTC', title: 'Dynamin-1 + clathrin', group: 'Terminal — shipped down the axon', max: 2, level: 1, kind: 'slow', col: '#9b7bff', cost: cost([0, 0, 70]), req: () => term() !== true ? term() : handLock('endo', 4, 'Retrieve vesicles')(),
+      desc: () => 'Cytosolic proteins: they travel by <b>slow</b> axonal transport (takes longest). Vesicle membrane is retrieved <b>automatically</b> — slowly; tap to hurry.', onBuy: express });
 
     /* ================= objectives ================= */
     const mark = () => { S.mark = S.stats.rel; };
@@ -881,18 +922,18 @@ CG.registerLevel({
         onStart: () => view('output', true), check: () => S.stats.rel >= 1 },
       { text: 'Reset the synapse', why: 'Astrocyte clears the cleft · endocytosis retrieves the membrane · VGLUT1 refills a vesicle.', hint: 'Three clean-up steps, all in the magnified terminal. Follow the dashed marker.', target: 'astro',
         progress: () => [(S.stats.cleared >= 1) + (S.stats.endo >= 1) + (S.stats.refill >= 1), 3], check: () => S.stats.cleared >= 1 && S.stats.endo >= 1 && S.stats.refill >= 1 },
-      { text: 'Pay the bill: recharge the gradient', why: 'EPSPs and spikes let Na⁺ in and K⁺ out. 1 ATP pumps 3 Na⁺ out, 2 K⁺ in. Bring the gradient back to 100 %.', hint: 'Click the <b>Na⁺/K⁺ pump</b> on the right edge of the soma until the gradient is full.', target: 'nak',
-        onStart: () => view('soma', true), progress: () => [Math.round(res('grad')), 100], check: () => S.stats.pump >= 1 && res('grad') >= 99.5 },
+      { text: 'Pay the bill: pump by hand', why: 'EPSPs and spikes let Na⁺ in and K⁺ out. 1 ATP pumps 3 Na⁺ out, 2 K⁺ in. Tap the pump (at least 3 strokes) until the gradient is back to 100 %.', hint: 'Tap the <b>Na⁺/K⁺ pump</b> on the right edge of the soma, one stroke per tap, until the gradient is full. (Compressed: your few slowed-down inputs and spike stand for many seconds of real activity, so the bill is shown all at once.)', target: 'nak',
+        onStart: () => { view('soma', true); g.res.set('grad', Math.min(res('grad'), 78)); }, progress: () => [Math.round(res('grad')), 100], check: () => S.stats.pump >= 3 && res('grad') >= 99.5 },
       { text: 'Express your first gene: ATP1A3', why: 'Genes are read in the nucleus, made on the ER, sorted in the Golgi. More Na⁺/K⁺ pumps run <b>by themselves</b>.', hint: 'Make ATP (glucose → mitochondria), then <b>Genome</b> → <i>ATP1A3</i>. Watch the mRNA leave the nucleus.',
         onStart: () => { S.geneTut = true; }, progress: () => [Math.min(lv('ATP1A3') >= 2 ? 90 : Math.floor(res('atp')), 90), 90], check: () => lv('ATP1A3') >= 2 },
-      { text: 'Relay 5 spikes on your own', why: 'Run the whole loop: inputs → AIS → bouton → reset — and keep making ATP.', hint: 'Now it is all up to you, and the whole <b>Genome</b> is unlocked. Lit view buttons show where something is waiting.',
+      { text: 'Relay 5 spikes by hand', why: 'Every machine is still ✋ hand-run: tap inputs → AIS → active zone → clean-up, and keep making ATP. A gene that automates a machine unlocks after a few hand runs of it.', hint: 'Now it is all up to you. Lit view buttons show where a machine waits for your tap. Locked genes in the <b>Genome</b> show how many hand runs they still need.',
         onStart: () => { S.tut = false; S.tutDone = true; mark(); view(phone() ? 'cell' : 'all', true); }, progress: () => [Math.min(5, S.stats.rel - S.mark), 5], check: () => S.stats.rel - S.mark >= 5 },
-      { text: 'Put the soma on autopilot', why: 'Express <i>GRIA2</i> (inputs) and <i>SCN8A</i> (firing).', hint: 'Genome → <i>GRIA2</i>, <i>SCN8A</i>. Soma genes arrive within seconds. <i>SLC2A3</i> and <i>PPARGC1A</i> automate your ATP supply.',
+      { text: 'Put the soma on autopilot', why: 'Express <i>GRIA2</i> (inputs) and <i>SCN8A</i> (firing). ⚙ machines then work by themselves — slowly. Tap them to hurry.', hint: 'Genome → <i>GRIA2</i>, <i>SCN8A</i>. Soma genes arrive within seconds. <i>SLC2A3</i> and <i>PPARGC1A</i> automate your ATP supply; tap a ⚙ machine to hurry it.',
         onStart: () => g.after(22, startBarrage), progress: () => [(lv('GRIA2') >= 2) + (lv('SCN8A') >= 2), 2], check: () => lv('GRIA2') >= 2 && lv('SCN8A') >= 2 },
-      { text: 'Ship a mitochondrion to the terminal', why: 'The terminal makes its own ATP — but only with mitochondria the soma sends.', hint: 'Genome → <i>RHOT1 · TRAK1</i>. While kinesin-1 carries it (~40 s), order the terminal genes — they must travel too.', onStart: () => { S.termOpen = true; view('axon', true); }, check: () => S.tMito >= 2 },
+      { text: 'Ship a mitochondrion to the terminal', why: 'The terminal makes its own ATP — but only with mitochondria the soma sends.', hint: 'Genome → <i>RHOT1 · TRAK1</i>. While kinesin-1 carries it (~40 s), express the terminal genes — they must travel too.', onStart: () => { S.termOpen = true; view('axon', true); }, check: () => S.tMito >= 2 },
       { text: 'Automate the terminal', why: 'Express <i>CACNA1A</i>, <i>SLC17A7</i> and <i>DNM1·CLTC</i>. They must travel ~1 cm — clathrin & dynamin by slow transport.', hint: 'Terminal proteins arrive late: plan ahead. <i>KIF5A</i> lets more fast cargo travel at once.',
         onStart: () => { S.ischAt = g.t + 45; }, progress: () => [(lv('CACNA1A') >= 2) + (lv('SLC17A7') >= 2) + (lv('DNM1') >= 2), 3], check: () => lv('CACNA1A') >= 2 && lv('SLC17A7') >= 2 && lv('DNM1') >= 2 },
-      { text: 'Relay a high-frequency train (' + TRAIN + ' spikes)', why: 'A burst drains vesicles and ATP: keep the terminal stocked. Clicking <b>endocytosis</b> or <b>refill</b> runs an extra cycle.', hint: 'Keep the terminal stocked: mitochondria, recycling, refilling. Short-term depression is real: if the ready pool empties, spikes fail. More terminal mitochondria help.',
+      { text: 'Relay a high-frequency train (' + TRAIN + ' spikes)', why: 'A burst drains vesicles and ATP: keep the terminal stocked. Tap <b>endocytosis</b> and <b>refill</b> to hurry them.', hint: 'Keep the terminal stocked: mitochondria, recycling, refilling. Short-term depression is real: if the ready pool empties, spikes fail. More terminal mitochondria help.',
         onStart: () => { view('output', true); g.after(2, startBurst); }, progress: () => [S.trainDone ? TRAIN : S.burst ? Math.min(TRAIN, S.burst.n) : 0, TRAIN], check: () => S.trainDone },
       { text: 'Stock the spine with GluA1 receptors', why: 'LTP needs spare AMPA receptors waiting near the synapse.', hint: 'Genome → <i>GRIA1</i>. (<i>CAMK2A</i> makes LTP faster.)', check: () => lv('GRIA1') >= 1 },
       { text: 'Induce LTP: double the synapse', why: 'Pair input with output repeatedly: NMDA Ca²⁺ → CaMKII → AMPA receptors inserted. CaMKII decays if you stop.', hint: 'CaMKII activity decays again (phosphatases undo Thr286) if the pairings stop. Click the lavender upstream <b>bouton</b> to deliver a theta burst (in brain-slice experiments a stimulating electrode does this). You fire right after its input, so Ca²⁺ enters through NMDA receptors. Keep CaMKII lit.', target: 'pre',
@@ -904,7 +945,7 @@ CG.registerLevel({
     g.obj.list.slice(0, 10).forEach(o => {
       const ck = o.check, os = o.onStart;
       o.onStart = gg => { S.stepT = g.t; if (os) os(gg); };
-      o.check = gg => g.t - S.stepT >= 7 && ck(gg);
+      o.check = gg => g.t - S.stepT >= 7 && ck(gg); o.rawDone = ck;
     });
     S.stepT = 0;
     g.learn('n_numbers');
@@ -915,18 +956,19 @@ CG.registerLevel({
       S.inT -= dt;
       if (S.inT <= 0) { S.inT = nextInterval(); presynArrive(); }
       while (S.inQ.length && g.t - S.inQ[0] > (S.tut ? 6 : 3.5)) { S.inQ.shift(); S.stats.missed++; }
-      if (lv('GRIA2') >= 2) while (S.inQ.length && g.t - S.inQ[0] > .15) takeInput(false);
+      if (lv('GRIA2') >= 2) while (S.inQ.length && g.t - S.inQ[0] > INSTANT_DELAY.spine) takeInput(false);
     }
     updVm(dt);
-    if (lv('SCN8A') >= 2 && canFire()) fire(false);
+    /* automated AIS: fires on its own once V_m has stayed above threshold for a moment (a tap fires at once) */
+    if (lv('SCN8A') >= 2 && canFire()) { S.aisT = (S.aisT || 0) + dt; if (S.aisT >= INSTANT_DELAY.ais) fire(false); } else S.aisT = 0;
+    if (lv('CACNA1A') >= 2) while (S.apWait.length && g.t - S.apWait[0] > INSTANT_DELAY.bouton) release(false);
     updTheta(dt); updSpikes(dt); updPlasticity(dt); updTerminal(dt); updExpression(dt); updShip(dt); updEvents(dt);
     /* housekeeping: resting Na⁺/K⁺ leak and basal ATP use (protein synthesis, transport, lipid turnover) */
     addGrad(-.08 * dt);
     if (res('atp') > 5) g.res.add('atp', -.25 * dt);
     /* excitotoxicity: astrocytes resume clearing once energy is back */
     if (S.exc && !S.isch && S.exGlu > 0) { S.exAutoT = (S.exAutoT || 0) + dt; if (S.exAutoT > 1) { S.exAutoT = 0; clearExGlu(); } }
-    /* objective 8: move the hint marker to whichever clean-up step is still missing */
-    if (g.obj.i === 7) { const tgt = S.stats.cleared < 1 ? 'astro' : S.stats.endo < 1 ? 'endo' : 'vglut'; if (g.hintTarget !== tgt) g.hintTarget = tgt; }
+    guide();
     S.marks = S.marks.filter(m => g.t - m.t < 12.5);
     if (g.sel && !g.sel.nav) S.lastSel = g.sel;
     S.rbc += dt * (S.isch ? 1.2 : 7);
@@ -970,6 +1012,18 @@ function declutter() {
     if (g.hintTarget === s.id && s.upgrade) s.labelDy += 20;              /* keep the tag clear of the engine's spotlight ring */
     s.noLabel = s.baseNoLabel || (LABEL_MIN[s.id] && sc < LABEL_MIN[s.id]) || (s.id === 'camk' && !S.trainDone) || underUI(sx, sy + rr + (s.labelDy || 11), (s.short || s.name).length * 3.2, 7);
   }
+}
+/* tutorial pointer: only ever point at something the player can tap now (or within a moment); never at a finished step */
+function guide() {
+  const i = g.obj.i, o = g.obj.cur(); if (!o || g.obj.i >= 10) return;
+  let tgt = o.target || null;
+  if (o.rawDone && o.rawDone(g)) tgt = null;                                  /* step done, only the reading time is left */
+  else if (i === 4) tgt = canFire() || !S.inQ.length ? 'ais' : 'spine';  /* fell below threshold: go back to the spine for more input */
+  else if (i === 7) {                                                   /* clean-up: the first missing step that can be tapped now */
+    const miss = [S.stats.cleared < 1 && 'astro', S.stats.endo < 1 && 'endo', S.stats.refill < 1 && 'vglut'].filter(Boolean);
+    tgt = miss.find(k => st[k].ready(st[k], g)) || miss.find(k => st[k].jobs.length) || miss[0] || null;
+  }
+  if (g.hintTarget !== tgt) g.hintTarget = tgt;
 }
 function nodeInfo() {
   return { title: 'Node of Ranvier', sub: '~1 µm gap between myelin sheaths', body: 'Myelin insulates the axon, so the spike does not have to regenerate along every micrometre. Instead, current flows inside the axon to the next <b>node</b>, a short bare stretch packed with Nav1.6 channels (again anchored by ankyrin-G), where the spike is regenerated: <b>saltatory conduction</b>.',
@@ -1372,14 +1426,19 @@ function drawNav(c) {
   const T = performance.now() / 1000;
   for (const b of navBoxes()) {
     const [id, lab, sts] = b.n, cur = S.view === id, st0 = st['nav_' + id];
-    const wait = S.tutDone && sts.some(k => st[k] && !st[k].hidden && st[k].ready && st[k].ready(st[k], g));
+    const on = k => st[k] && !st[k].hidden;
+    const wait = S.tutDone && sts.some(k => on(k) && st[k].ready && st[k].ready(st[k], g));                    /* orange: a ✋ machine waits for a tap */
+    const hur = S.tutDone && !wait && sts.some(k => on(k) && st[k].canHurry && st[k].canHurry(st[k], g));    /* green: a ⚙ machine there can be hurried */
     const hov = S.navHover === id, dy = cur ? 2 : 0, r = b.h / 2;
     c.fillStyle = INK; c.beginPath(); c.roundRect(b.x, b.y + 3, b.w, b.h, r); c.fill();
     c.fillStyle = cur ? P.hi : hov ? '#eef3f6' : '#fff'; c.strokeStyle = INK; c.lineWidth = 2.5; c.beginPath(); c.roundRect(b.x, b.y + dy, b.w, b.h, r); c.fill(); c.stroke();
     c.font = '900 ' + (b.h > 29 ? 12.5 : 12) + 'px ' + CG.FONT; c.textAlign = 'center'; c.textBaseline = 'middle';
-    const tw = c.measureText(lab).width, cx = b.x + b.w / 2 + (wait ? 5 : 0);
+    const tw = c.measureText(lab).width, inl = (b.w - tw) / 2 >= 17, cx = b.x + b.w / 2 + ((wait || hur) && inl ? 5 : 0);
     c.fillStyle = INK; c.fillText(lab, cx, b.y + dy + b.h / 2 + .5);
-    if (wait) D.circle(c, cx - tw / 2 - 8, b.y + dy + b.h / 2, 4.2 + Math.sin(T * 6) * 1, P.mito, INK, 1.8);
+    /* status dot: inside the pill when there is room, else as a badge on its top-left corner */
+    const dx = inl ? cx - tw / 2 - 8 : b.x + 4, dy2 = inl ? b.y + dy + b.h / 2 : b.y + dy + 3;
+    if (wait) D.circle(c, dx, dy2, 4.2 + Math.sin(T * 6) * 1, P.mito, INK, 1.8);
+    else if (hur) D.circle(c, dx, dy2, 3.8, P.good, INK, 1.6);
     if (st0) { const w = g.s2w(b.x + b.w / 2, b.y + b.h / 2); st0.x = w[0]; st0.y = w[1]; }
   }
 }

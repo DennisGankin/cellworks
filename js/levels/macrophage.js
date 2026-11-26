@@ -101,6 +101,31 @@ function flushLabels(c) {
   S.lq.length = 0;
 }
 
+/* ---------- THE INTERACTION RULE (same in every level, see design/STYLE.md):
+     Lv 1  = hand-run (✋): one tap per run, the engine shows "!" when it is ready.
+     Lv 2+ = automatic (⚙): runs by itself, but slowly (AUTO_RATE); every tap hurries the work in progress, no cooldown.
+     The gene that automates a machine stays locked until the player has run that machine by hand a few times (HAND_NEED). */
+const AUTO_RATE = [1, 1, .35, .55, .85];                // own speed of an automatic machine at Lv 2 / 3 / 4 (index = level)
+const autoK = cfg => cfg.auto() && cfg.lvl ? AUTO_RATE[Math.min(4, cfg.lvl())] * (cfg.boost ? cfg.boost() : 1) : 1;
+const HAND_NEED = { MARCO: ['recog', 4, 'Grab bacteria'], WAS: ['cup', 4, 'Engulf'], CYBB: ['nox', 4, 'Fire NOX2'], ATP6V1A: ['vat', 4, 'Mature phagosomes'],
+  CTSD: ['lyso', 4, 'Digest'], HLA: ['miic', 3, 'Load peptides'], G6PD: ['ppp', 3, 'Run the PPP'], HIF1A: ['glyco', 3, 'Run glycolysis'] };
+const handRun = id => { S.hand[id] = (S.hand[id] || 0) + 1; };
+const TAPNOTE = ' ✋/⚙ is a game device: a real macrophage never waits for a tap — every step here runs on its own, driven by receptor signalling and enzyme kinetics.';
+function handLock(gene) {
+  const [id, n, what] = HAND_NEED[gene], k = S.hand[id] || 0;
+  return k >= n ? true : what + ' by hand first (' + k + '/' + n + ')';
+}
+function hurry(s, items) {                         // a tap pushes everything in progress at this machine 45 % further
+  for (const j of items) j.t = Math.max(j.t, 0) + j.dur * .6;
+  hurryFx(s);
+}
+function hurryFx(s) {
+  g.ring(s.x, s.y, '#ffd54a', .3, 1.8, .35); CG.sfx('pop'); S.stats.taps++;
+  g.floatText(s.x, s.y - 1.5, 'hurried!', '#ffd54a');                     // every tap answers visibly
+}
+const isAuto = s => !!(s.mode && s.mode(s, g) === 'auto');
+const handReady = id => { const s = st[id]; return !!s && !s.hidden && !isAuto(s) && !!s.ready && s.ready(s, g); };
+
 /* ---------- generic machine (as in level 1) ---------- */
 function proc(s, cfg) {
   s.jobs = []; s.cfg = cfg;
@@ -108,12 +133,22 @@ function proc(s, cfg) {
     if (s.jobs.length >= cfg.cap()) { if (manual) g.floatText(s.x, s.y - 1.2, 'Busy…', '#ffffff'); return false; }
     const no = cfg.can();
     if (no !== true) { if (manual) { g.floatText(s.x, s.y - 1.2, no, '#ff5d73'); CG.sfx('bad'); } return false; }
-    const job = { t: 0, dur: cfg.time(), manual }; cfg.start(job); s.jobs.push(job); return true;
+    const job = { t: 0, dur: cfg.time(), manual }; cfg.start(job); s.jobs.push(job);
+    if (manual && !cfg.auto()) handRun(s.id);
+    return true;
   };
-  s.onClick = () => s.tryStart(true);
+  if (cfg.lvl) {
+    s.mode = () => cfg.auto() ? 'auto' : 'hand';
+    s.canHurry = () => cfg.auto() && s.jobs.length > 0;
+  }
+  s.onClick = () => {
+    if (cfg.lvl && cfg.auto() && s.jobs.length) { hurry(s, s.jobs); return; }
+    s.tryStart(true);
+  };
   s.ready = () => !cfg.auto() && s.jobs.length < cfg.cap() && cfg.can() === true;
+  s.why = () => s.jobs.length >= cfg.cap() ? 'working…' : cfg.can() === true ? '' : cfg.can();
   s.update = (_, __, dt) => {
-    const rate = cfg.rate ? cfg.rate() : 1;
+    const rate = (cfg.rate ? cfg.rate() : 1) * autoK(cfg);
     for (const j of s.jobs) { j.t += dt * rate; if (cfg.tick) cfg.tick(j); if (j.t >= j.dur) { j.done = true; cfg.finish(j); } }
     s.jobs = s.jobs.filter(j => !j.done);
     if (cfg.auto()) { s.autoT = (s.autoT || 0) - dt; if (s.autoT <= 0 && (!cfg.autoCan || cfg.autoCan())) { s.tryStart(false); s.autoT = .15; } }
@@ -123,14 +158,27 @@ function proc(s, cfg) {
 /* ---------- phagosome assembly-line station: acts on the oldest phagosome waiting at its stage ---------- */
 function pipe(s, cfg) {
   s.cfg = cfg; S.run[cfg.run] = cfg;
-  s.pick = () => S.phs.find(P => P.stage === cfg.wait && !P.moving && !(cfg.blocked && cfg.blocked(P)));
+  const ok = P => P.stage === cfg.wait && !P.moving && !(cfg.blocked && cfg.blocked(P));
+  s.pick = () => (S.prefP && ok(S.prefP) && S.phs.includes(S.prefP)) ? S.prefP : S.phs.find(ok);     // a tap on a phagosome prefers that one
+  s.running = () => S.phs.filter(P => P.stage === cfg.run);
+  s.mode = () => cfg.auto() ? 'auto' : 'hand';
+  s.canHurry = () => cfg.auto() && s.running().length > 0;
+  s.soon = () => S.phs.some(q => q.stage === cfg.wait && q.moving && !(cfg.blocked && cfg.blocked(q))) || (cfg.soon ? cfg.soon() : false);   // input arriving within a moment
+  s.why = () => {                                  // short reason a tap would do nothing right now ('' = a tap works)
+    if (cfg.auto() && s.running().length) return '';
+    const P = s.pick();
+    if (P) { const no = cfg.can(P); return no === true ? '' : no; }
+    if (cfg.blocked && S.phs.some(q => q.stage === cfg.wait && cfg.blocked(q))) return cfg.blockWhy;
+    if (s.soon()) return cfg.soonWhy || 'phagosome on its way…';
+    if (s.running().length) return 'working…';
+    return cfg.none;
+  };
   s.tryRun = manual => {
     const P = s.pick();
     if (!P) {
       if (manual) {
         const b = cfg.blocked && S.phs.find(q => q.stage === cfg.wait && cfg.blocked(q));
-        const mv = S.phs.some(q => q.stage === cfg.wait && q.moving);
-        g.floatText(s.x, s.y - 1.4, b ? cfg.blockMsg : mv ? 'Phagosome on its way…' : cfg.none, b ? '#ff5d73' : '#ffffff'); if (b) CG.sfx('bad');
+        g.floatText(s.x, s.y - 1.4, b ? cfg.blockMsg : s.why(), b ? '#ff5d73' : '#ffffff'); if (b) CG.sfx('bad');
       }
       return false;
     }
@@ -138,12 +186,16 @@ function pipe(s, cfg) {
     if (no !== true) { if (manual) { g.floatText(s.x, s.y - 1.4, no, '#ff5d73'); CG.sfx('bad'); } return false; }
     if (cfg.pay) cfg.pay(P, manual);
     P.stage = cfg.run; P.t = 0; P.dur = cfg.dur(P); if (cfg.start) cfg.start(P);
+    if (manual && !cfg.auto()) handRun(s.id);
     return true;
   };
-  s.onClick = () => s.tryRun(true);
+  s.onClick = () => {
+    if (cfg.auto()) { const r = s.running(); if (r.length) { hurry(s, r); return; } }
+    s.tryRun(true);
+  };
   s.ready = () => { if (cfg.auto()) return false; const P = s.pick(); return !!P && cfg.can(P) === true; };
   s.update = (_, __, dt) => {
-    if (cfg.auto()) { s.autoT = (s.autoT || 0) - dt; if (s.autoT <= 0) { s.autoT = .3; s.tryRun(false); } }
+    if (cfg.auto()) { s.autoT = (s.autoT || 0) - dt; if (s.autoT <= 0) { s.autoT = .3; if (s.running().length < 1) s.tryRun(false); } }   // on its own: one phagosome at a time
     const r = S.phs.find(P => P.stage === cfg.run);
     s.progress = r ? U.clamp(r.t / r.dur, 0, 1) : null;
   };
@@ -151,6 +203,52 @@ function pipe(s, cfg) {
 function mk(o) { const s = g.addStation(o); st[o.id] = s; return s; }
 function memb(id, deg, off) { st[id].ma = U.deg(deg); st[id].moff = off || 0; }
 function placeMembrane() { for (const s of g.stations) if (s.ma !== undefined) { const p = mp(s.ma, s.moff); s.x = p.x; s.y = p.y; } }
+
+/* ---------- guided target: point only at something the player can operate now (or within a moment), never at an automatic machine ---------- */
+const STAGE_ST = { bound: 'cup', cup: 'cup', early: 'nox', burst: 'nox', wmat: 'vat', mat: 'vat', late: 'lyso', fuse: 'lyso', pull: 'recog' };
+function fuelFor(need) {                           // a waiting phagosome lacks ATP / NADPH: point at the pathway that makes it
+  if (need === 'nadph' && handReady('ppp')) return 'ppp';
+  return handReady('glyco') ? 'glyco' : null;
+}
+function lineTarget(id) {                          // one phagocytosis-line station
+  const s = st[id]; if (isAuto(s)) return null;
+  if (s.ready(s, g)) return id;
+  const P = s.pick && s.pick();
+  if (P) { const no = s.cfg.can(P); if (no !== true) return fuelFor(/NADPH/.test(no) ? 'nadph' : 'atp'); }
+  if (s.soon && s.soon() && !s.running().length) return id;          // input arrives within a moment: keep pointing (with its why)
+  return null;                                     // working by itself / nothing to do there now
+}
+function shopTarget(id) { const it = g.shop.by[id]; return it.level + it.pending < 1 && it.req(g) === true ? 'shop:' + id : null; }
+function guide() {
+  const o = g.obj.cur(); if (!o || g.over) return;
+  let t = null;
+  switch (o.id) {
+    case 'grab': t = handReady('recog') ? 'recog' : null; break;
+    case 'cup': case 'burst': case 'mat': case 'dig': t = lineTarget({ cup: 'cup', burst: 'nox', mat: 'vat', dig: 'lyso' }[o.id]); break;
+    case 'load': t = isAuto(st.miic) ? null : handReady('miic') || S.pepFly ? 'miic' : null; break;
+    case 'fuel':
+      if (S.stats.glyco < 2 && handReady('glyco')) t = 'glyco';
+      else if (S.stats.ppp < 2 && handReady('ppp')) t = 'ppp';
+      break;
+    case 'mop':
+      for (const id of ['lyso', 'vat', 'nox', 'cup', 'miic', 'recog']) if (handReady(id)) { t = id; break; }
+      if (!t) for (const id of ['nox', 'cup', 'vat', 'lyso']) { const x = lineTarget(id); if (x && x !== id) { t = x; break; } }
+      break;
+    case 'tlr': t = handReady('tlr4') ? 'tlr4' : null; break;
+    case 'hyp': t = shopTarget('HIF1A'); break;
+    case 'spn': t = shopTarget('FCGR'); break;
+    case 'mtb': case 'kill': {
+      const P = S.phs.find(q => q.kind === 'mtb' && q.stage !== 'gone');
+      if (P) { const id = STAGE_ST[P.stage]; if (id && id !== 'recog' && handReady(id)) t = id; }
+      else if (o.id === 'mtb' && S.bugs.some(b => b.kind === 'mtb') && handReady('recog')) t = 'recog';
+      break;
+    }
+    case 'pres': t = handReady('miic') ? 'miic' : null; break;
+    case 'ifn': t = handReady('ifngr') ? 'ifngr' : null; break;
+    case 'res': t = shopTarget('IL10'); break;
+  }
+  if (g.hintTarget !== t) { g.hintTarget = t; g._dirtyObj = true; }
+}
 
 /* ---------- small molecules ---------- */
 const dGlu = (c, t) => D.glucose(c, t.x, t.y, .28, t.age * 2);
@@ -236,10 +334,12 @@ function toZone(P, z) {
 }
 function dockFree() { return !S.phs.some(P => P.stage === 'pull' || P.stage === 'bound' || P.stage === 'cup'); }
 function canBind() {
-  if (OI && g.obj.i < OI('mop') && S.stats.bound >= 1) return 'First follow this bacterium down the line';
-  if (!dockFree()) return 'The phagocytic cup is busy';
-  if (S.phs.filter(P => P.stage !== 'gone').length >= MAXP) return 'Too many phagosomes in progress';
-  if (!S.bugs.some(bindable)) return S.bugs.length ? 'The capsule hides these pneumococci — they need IgG + FcγRIIA' : 'No bacteria nearby';
+  if (OI && g.obj.i < OI('mop') && S.stats.bound >= 1) return 'first follow this bacterium down the line';
+  if (S.phs.some(P => P.stage === 'pull')) return 'reeling one in…';
+  if (S.phs.some(P => P.stage === 'cup')) return 'cup closing…';
+  if (S.phs.some(P => P.stage === 'bound')) return 'engulf the bound bacterium first (actin cup)';
+  if (S.phs.filter(P => P.stage !== 'gone').length >= MAXP) return 'too many phagosomes — move them down the line';
+  if (!S.bugs.some(bindable)) return S.bugs.length ? (lv('FCGR') ? 'capsule: wait for IgG coating (pink Ys)' : 'capsule hides them — needs IgG + FCGR2A') : 'no bacteria nearby';
   return true;
 }
 function bind(manual) {
@@ -247,7 +347,7 @@ function bind(manual) {
   if (no !== true) { if (manual) { g.floatText(st.recog.x, st.recog.y - 1.4, no, '#ff5d73'); CG.sfx('bad'); } return false; }
   const bp = mp(DA, 1.15);
   let best = null, bd = 1e9;
-  for (const b of S.bugs) if (bindable(b)) { const d = U.dist(b.x, b.y, bp.x, bp.y); if (d < bd) { bd = d; best = b; } }
+  for (const b of S.bugs) if (bindable(b)) { const d = U.dist(b.x, b.y, bp.x, bp.y) - (manual && b.kind !== 'ecoli' ? 100 : 0); if (d < bd) { bd = d; best = b; } }   // a tap reaches for the dangerous ones first
   S.bugs.splice(S.bugs.indexOf(best), 1);
   S.phs.push({ kind: best.kind, stage: 'pull', x: best.x, y: best.y, tx: bp.x, ty: bp.y, sp: 14, t: 0, dur: 1, pH: 7.3, rab: 0, lamp: false, alive: true, fade: 1, rot: best.rot, op: best.op, zone: null, slot: -1, moving: true });
   S.stats.bound++; g.learn('m_phago');
@@ -255,14 +355,20 @@ function bind(manual) {
   else if (manual) g.floatText(bp.x, bp.y - 1.4, best.kind === 'mtb' ? 'bound (CR3 · mannose receptor)' : 'bound by MARCO', '#56c6f0');
   return true;
 }
+function reelIn(P, f) {                            // move a caught bacterium a fraction f of the way to the cup (radially, then along the surface)
+  const a = Math.atan2(P.y, P.x), r = Math.hypot(P.x, P.y), rr = rc(a) + 1.15;
+  const na = a + adiff(DA, a) * (r > rr + .05 ? 0 : f), nr = r > rr + .05 ? U.lerp(r, rr, f) : rc(na) + 1.15;
+  P.x = Math.cos(na) * nr; P.y = Math.sin(na) * nr;
+}
 function updPhs(dt) {
   const bp = mp(DA, 1.15);
   for (const P of S.phs) {
     if (P.stage === 'pull') {                    // reel in along a filopodium, then roll along the surface to the cup
       let a = Math.atan2(P.y, P.x), r = Math.hypot(P.x, P.y);
       const da = adiff(DA, a), rr = rc(a) + 1.15;
-      if (r > rr + .05) r = Math.max(rr, r - P.sp * dt);
-      else { a += Math.sign(da) * Math.min(Math.abs(da), P.sp * .6 * dt / Math.max(r, 1)); r = rc(a) + 1.15; }
+      const sp = P.sp * (lv('MARCO') >= 2 ? .8 : 1);                                // automatic receptors reel in a bit slower (a tap hurries)
+      if (r > rr + .05) r = Math.max(rr, r - sp * dt);
+      else { a += Math.sign(da) * Math.min(Math.abs(da), sp * .6 * dt / Math.max(r, 1)); r = rc(a) + 1.15; }
       P.x = Math.cos(a) * r; P.y = Math.sin(a) * r; P.tx = null; P.moving = true;
       if (Math.abs(adiff(DA, a)) < .005) { P.stage = 'bound'; P.sp = 3; P.moving = false; }
     }
@@ -274,7 +380,7 @@ function updPhs(dt) {
     }
     if (P.stage !== 'pull' && P.stage !== 'bound' && P.stage !== 'cup') P.rot += adiff(0, P.rot) * Math.min(1, dt * 1.5);
     const cfg = S.run[P.stage];
-    if (cfg) { P.t += dt; if (cfg.tick) cfg.tick(P, U.clamp(P.t / P.dur, 0, 1)); if (P.t >= P.dur) cfg.finish(P); }
+    if (cfg) { P.t += dt * autoK(cfg); if (cfg.tick) cfg.tick(P, U.clamp(P.t / P.dur, 0, 1)); if (P.t >= P.dur) cfg.finish(P); }
     if (P.stage === 'wmat' && P.kind === 'mtb' && !S.act && !P.stuck && !P.moving) mtbArrest(P);
     if (P.stage === 'gone') P.fade -= dt * 1.4;
   }
@@ -376,7 +482,8 @@ function translate(it) {
   if (it.er) tk.to(st.golgi, .9).wait(.4);
   const dest = it.dest === 'secrete' ? mp(U.rand(U.deg(-50), U.deg(70)), -.3) : st[it.dest];
   tk.to(dest, 1.2).then(t => {
-    g.shop.grant(it.id); S.stats.genes++; g.burst(t.x, t.y, col, 14, 3); g.ring(t.x, t.y, col, .3, 2.2, .7); CG.sfx('good');
+    g.shop.grant(it.id); S.stats.genes++;
+    if (HAND_NEED[it.id] && !S.autoSeen) { S.autoSeen = true; g.toast('⚙ <b>' + st[HAND_NEED[it.id][0]].short + '</b> now runs by itself — slowly. <b>Tap it to hurry</b> the work in progress.', 'good'); } g.burst(t.x, t.y, col, 14, 3); g.ring(t.x, t.y, col, .3, 2.2, .7); CG.sfx('good');
     g.floatText(t.x, t.y - 1.1, it.dest === 'secrete' ? it.gene + ' secreted' : it.dest === 'nuc' ? it.gene + ' enters the nucleus' : it.gene + ' in place', col);
   }).die();
 }
@@ -430,7 +537,7 @@ function bigWave() {
   g.banner({ title: 'A large inoculum!', text: 'A big droplet of contaminated secretions has reached the alveolus. One macrophage cannot keep up alone — call neutrophils in from the blood.', kind: 'stress', dur: 8 });
 }
 function startSpn() {
-  S.spnN = 6;
+  S.spnN = 8;
   for (let i = 0; i < S.spnN; i++) spawnOut('spn');
   S.spnOn = true; g.learn('m_opson');
   g.banner({ title: 'Encapsulated pneumococci!', text: 'Streptococcus pneumoniae hides under a thick polysaccharide capsule. Your receptors can barely grip it until it is coated with antibody and complement leaking in from inflamed capillaries.', kind: 'stress', dur: 9 });
@@ -509,7 +616,7 @@ function tagLayout() {
 function meterCard(c) {
   const ph = phone(), w = ph ? 132 : 200, warn = S.hypoxia ? '⚠ hypoxia: mitochondria slow' : S.bugs.length >= BUGCAP ? '⚠ alveolus full of bacteria' : '';
   const h = (ph ? 50 : 58) + (warn ? 16 : 0), x = ph ? 8 : g.W - w - 14, y = ph ? g.H - (g.safe.bottom || 0) - h - 34 : 66;
-  D.card(c, x, y, w, h, 12);
+  D.card(c, x, y, w, h, 12); S.meterRect = [x, y, w, h];
   const rows = [['Inflammation', res('infl'), '#ff7a59'], ['Tissue damage', res('dmg'), C.bad]];
   c.textBaseline = 'middle';
   rows.forEach((r, i) => {
@@ -535,7 +642,9 @@ CG.registerLevel({
     Each green rod is an <i>E. coli</i>, about 2 µm long: drawn to the same scale as you. In level 1 a whole yeast cell was only 2–3 times longer than that.</p>
     <ul><li>Run the <b>phagocytosis line</b>: receptors grab a bacterium → the actin cup engulfs it → NOX2 burns it → V-ATPase acidifies the phagosome → lysosomes digest it → its peptides go onto HLA-DR.</li>
     <li><b>ATP</b> pays for engulfing and pumping, <b>NADPH</b> fuels the oxidative burst, <b>amino acids</b> recycled from your prey pay for new proteins.</li>
-    <li>Express genes to automate each step. Watch <b>inflammation</b>: a little calls in help, too much floods the lung.</li>
+    <li><b>✋ Hand-run stations</b> need a tap for every run — the yellow <b>!</b> shows which are ready. Run a station by hand a few times and the gene that automates it unlocks.</li>
+    <li><b>⚙ Automatic stations</b> then keep working by themselves, but slowly. <b>Tap them to hurry.</b></li>
+    <li>Watch <b>inflammation</b>: a little calls in help, too much floods the lung.</li>
     <li>Click anything — including bacteria and other cells — to read what it really is. The 📖 codex collects what you learn.</li></ul>
     <p style="color:#93a4bf;font-size:13px">1 second ≈ 1 minute of infection; single steps inside the cell (a few minutes each in reality) are compressed further. Bacteria swim and blood flows much more slowly than in life so you can follow them.</p>`,
 
@@ -547,9 +656,9 @@ CG.registerLevel({
 
   setup(game) {
     g = game; S = g.S; st = {};
-    Object.assign(S, { bugs: [], phs: [], neus: [], run: {}, bugId: 0, glc: 2, glcFly: 0, pyr: 0, pep: 0, pmhc: 0, impT: 0, bindT: 0, lacT: 0, akT: 0, aaT: 0, neuT: 0, secT: 0, waveT: 0,
+    Object.assign(S, { bugs: [], phs: [], neus: [], run: {}, bugId: 0, glc: 2, glcFly: 0, pyr: 0, pep: 0, pepFly: 0, prefP: null, pmhc: 0, impT: 0, bindT: 0, lacT: 0, akT: 0, aaT: 0, neuT: 0, secT: 0, waveT: 0,
       grow: false, waves: false, edema: 0, nfkb: false, act: false, ifn: false, stim: 0, relief: 0, peakInfl: 0, peakDmg: 0, hypoxia: false, erBusy: 0, txQ: [], tx: null, tc: null, outline: [], lq: [],
-      stats: { bound: 0, engulf: 0, burst: 0, mat: 0, digest: 0, loaded: 0, presented: 0, kills: 0, neuKill: 0, nadph: 0, atp: 0, lac: 0, glyco: 0, ppp: 0, imp: 0, genes: 0, div: 0, effero: 0 } });
+      hand: {}, stats: { taps: 0, bound: 0, engulf: 0, burst: 0, mat: 0, digest: 0, loaded: 0, presented: 0, kills: 0, neuKill: 0, nadph: 0, atp: 0, lac: 0, glyco: 0, ppp: 0, imp: 0, genes: 0, div: 0, effero: 0 } });
     g.res.def('atp', { name: 'ATP', v: 40, cap: 150, color: '#ffd54a', desc: 'Adenosine triphosphate. A human cell holds a few mM of ATP and recycles its whole pool within about a minute or less. Here it pays for actin-driven engulfment, proton pumping and gene expression.' })
       .def('nadph', { name: 'NADPH', v: 6, cap: 24, color: '#6cb2ff', desc: 'Reduced nicotinamide adenine dinucleotide phosphate — the electron donor for biosynthesis and for NOX2, the enzyme of the oxidative burst. Made mainly by the pentose-phosphate pathway (G6PD, PGD).' })
       .def('aa', { name: 'Amino acids', short: 'aa', v: 12, cap: 40, color: '#ff6fb5', desc: 'Building blocks for new proteins. A macrophage recycles them from what it digests: one E. coli contains roughly a billion amino-acid residues in its proteins.' })
@@ -564,11 +673,20 @@ CG.registerLevel({
         for (let i = 0; i < n; i++) { const a = s.ma + U.deg((i - (n - 1) / 2) * 2.6), p = mp(a); rcpt(c, p.x, p.y, a, .95, '#56c6f0'); }
         if (lv('FCGR')) for (const d of [-9, 9]) { const a = s.ma + U.deg(d), p = mp(a); rcpt(c, p.x, p.y, a, .9, '#ff8fd8'); }
       },
-      ready: () => lv('MARCO') < 2 && canBind() === true, onClick: () => bind(true),
+      ready: () => lv('MARCO') < 2 && canBind() === true,
+      why: () => { if (lv('MARCO') >= 2 && S.phs.some(P => P.stage === 'pull')) return ''; const no = canBind(); return no === true ? '' : no; },
+      mode: () => lv('MARCO') >= 2 ? 'auto' : 'hand', canHurry: () => lv('MARCO') >= 2 && (canBind() === true || S.phs.some(P => P.stage === 'pull')),
+      onClick(s) {
+        if (lv('MARCO') < 2) { if (bind(true)) handRun('recog'); return; }
+        const pl = S.phs.filter(P => P.stage === 'pull');
+        if (canBind() === true) { bind(true); S.bindT = 0; hurryFx(s); }                  // automatic: a tap grabs at once…
+        else if (pl.length) { for (const P of pl) reelIn(P, .6); hurryFx(s); }            // …or reels the caught one in faster
+        else bind(true);
+      },
       info: { title: 'Phagocytic receptors', sub: 'Plasma membrane · grabbing the prey', body: 'Macrophages recognise bacteria <b>directly</b> with scavenger receptors — MARCO and SR-A (gene <i>MSR1</i>) bind conserved bacterial surface molecules — or <b>indirectly</b> through opsonins: IgG antibodies are bound by Fcγ receptors (FcγRI/CD64, FcγRIIA/CD32A) and the complement fragment iC3b by complement receptor 3 (CR3 = CD11b/CD18). Clustered receptors switch on the engulfment machinery.',
         facts: ['MARCO is especially abundant on alveolar macrophages and is a main receptor for unopsonised bacteria and particles in the lung.', 'Macrophages often catch bacteria with thin filopodia and reel them in.', '"Zipper" model: receptors must engage ligand all around the particle for the membrane to wrap it completely.', 'TLR4 is <i>not</i> a phagocytic receptor: it senses LPS and signals (top-left of the membrane).'],
-        game: 'A click makes the cell reach out and pull in the nearest bacterium its receptors can bind. Encapsulated pneumococci can only be grabbed once coated with IgG <i>and</i> after you express <i>FCGR2A</i>. Really, macrophages already carry some FcγRIIA, complement receptors (CR3) grab iC3b-coated pneumococci too, and MARCO binds a few uncoated ones — just far less efficiently.',
-        live: () => [['Bindable bacteria', S.bugs.filter(bindable).length + ' / ' + S.bugs.length], ['FcγRIIA', lv('FCGR') ? 'expressed' : '—'], ['Automatic', lv('MARCO') >= 2 ? 'yes' : 'no']] } });
+        game: 'A click makes the cell reach out and pull in the nearest bacterium its receptors can bind. Encapsulated pneumococci can only be grabbed once coated with IgG <i>and</i> after you express <i>FCGR2A</i>. Really, macrophages already carry some FcγRIIA, complement receptors (CR3) grab iC3b-coated pneumococci too, and MARCO binds a few uncoated ones — just far less efficiently. Once <i>MARCO</i> is boosted the cell grabs by itself (slowly); a tap grabs at once and reaches for pneumococci or Mtb before E. coli — a real cell does not choose its prey.' + TAPNOTE,
+        live: () => [['Bindable bacteria', S.bugs.filter(bindable).length + ' / ' + S.bugs.length], ['FcγRIIA', lv('FCGR') ? 'expressed' : '—'], ['Mode', lv('MARCO') >= 2 ? '⚙ automatic — tap to hurry' : '✋ by hand (' + Math.min(HAND_NEED.MARCO[1], S.hand[HAND_NEED.MARCO[0]] || 0) + '/' + HAND_NEED.MARCO[1] + ' runs)']] } });
     memb('recog', 198);
 
     mk({ id: 'tlr4', name: 'TLR4 · MD-2 · CD14 (LPS sensor)', short: 'TLR4', r: 1.0,
@@ -586,9 +704,10 @@ CG.registerLevel({
         c.restore();
       },
       ready: () => S.allowTLR && !S.nfkb && !S.tlrBusy,
+      why: () => S.nfkb ? 'signal already relayed — NF-κB is on' : S.tlrBusy ? 'signal on its way to the nucleus…' : !S.allowTLR ? 'LPS still binding — later' : '',
       onClick(s) {
-        if (!S.allowTLR || S.nfkb || S.tlrBusy) { if (!S.nfkb) g.floatText(s.x, s.y - 1.3, S.allowTLR ? 'Signalling…' : 'LPS is binding — signal later', '#ffffff'); return; }
-        S.tlrBusy = true; g.learn('m_tlr');
+        if (!S.allowTLR || S.nfkb || S.tlrBusy) { g.floatText(s.x, s.y - 1.3, s.why(), '#ffffff'); return; }
+        S.tlrBusy = true; g.learn('m_tlr'); g.floatText(s.x, s.y - 1.3, 'LPS → TLR4: signal sent', '#ff9f43');
         const N = nucPt(U.deg(215), 1.0);
         cascade(s, [{ x: -7.0, y: -4.6, name: 'TIRAP → MyD88' }, { x: -6.0, y: -5.7, name: 'IRAK4 → IRAK1 (Myddosome)' }, { x: -4.6, y: -6.1, name: 'TRAF6 · K63-ubiquitin' }, { x: -3.4, y: -5.3, name: 'TAK1' },
           { x: -3.2, y: -3.9, name: 'IKKα/β + NEMO' }, { x: st.prot.x, y: st.prot.y, name: 'IκBα-P → proteasome' }, { x: N.x, y: N.y, name: 'NF-κB p65/p50 enters nucleus' }], '#ff9f43',
@@ -625,9 +744,10 @@ CG.registerLevel({
         if (S.ifn && !S.act) spark(c, s.x + Math.cos(s.ma) * 1.6, s.y + Math.sin(s.ma) * 1.6, .4 + .08 * Math.sin(g.t * 8));
       },
       ready: () => S.ifn && !S.act && !S.ifnBusy,
+      why: () => S.act ? 'already activated by IFN-γ' : S.ifnBusy ? 'STAT1 on its way to the nucleus…' : S.ifn ? '' : S.tc ? 'waiting for IFN-γ from the T cell…' : 'no IFN-γ yet — a T cell must see your peptides',
       onClick(s) {
-        if (!S.ifn || S.act || S.ifnBusy) { if (!S.ifn) g.floatText(s.x, s.y - 1.3, 'No IFN-γ yet — a T cell must see your HLA-DR peptides', '#ffffff'); return; }
-        S.ifnBusy = true; const N = nucPt(U.deg(265), .9), a = mp(s.ma, -1.2);
+        if (!S.ifn || S.act || S.ifnBusy) { g.floatText(s.x, s.y - 1.3, s.why(), '#ffffff'); return; }
+        S.ifnBusy = true; g.floatText(s.x, s.y - 1.3, 'IFN-γ bound: JAK → STAT1', '#7aa8ff'); const N = nucPt(U.deg(265), .9), a = mp(s.ma, -1.2);
         cascade(s, [{ x: a.x, y: a.y, name: 'IFN-γ dimer binds IFNGR1/2' }, { x: 3.6, y: -7.4, name: 'JAK1 + JAK2 activate' }, { x: 4.0, y: -6.0, name: 'STAT1 pY701' }, { x: 4.4, y: -4.3, name: 'STAT1 homodimer (GAF)' }, { x: N.x, y: N.y, name: 'GAS: CIITA · IRF1 · CYBB…' }], '#7aa8ff', () => {
           S.act = true; S.ifnBusy = false; g.learn('m_ifng');
           g.banner({ title: 'Classically activated!', text: 'STAT1 switches on CIITA (more HLA-DR), CYBB (more NOX2), IRF1, guanylate-binding proteins and autophagy. Faster killing — and blocked phagosomes can now mature.', kind: 'good', dur: 9 });
@@ -663,11 +783,11 @@ CG.registerLevel({
       },
       info: { title: 'Phagocytic cup', sub: 'Cortex under the membrane · actin, Arp2/3, WASP, PI3-kinase', body: 'Receptor signalling (for FcγR: Src kinases → Syk; then PI3-kinase and the GTPases Cdc42 and Rac) activates WASP and WAVE, which switch on the <b>Arp2/3 complex</b>. Arp2/3 starts new actin filaments as ~70° branches on existing ones; the growing meshwork pushes the membrane out as pseudopods that flow around the bacterium and fuse at the far side, sealing it into a <b>phagosome</b>.',
         facts: ['Every actin subunit carries one ATP, hydrolysed after it joins a filament — protrusion runs on ATP.', 'PI3-kinase is needed to close cups around large particles: blocked with wortmannin, cups stall half-open.', 'WASP (gene <i>WAS</i>) is only made in blood cells; its loss causes Wiskott–Aldrich syndrome.', 'Closing a cup takes about one to a few minutes.'],
-        game: '5 ATP per engulfment is a game value; the real cost scales with particle size.',
-        live: () => [['Cup', S.phs.some(P => P.stage === 'cup') ? 'closing' : S.phs.some(P => P.stage === 'bound') ? 'bacterium bound — ready' : 'empty'], ['Automatic', lv('WAS') >= 2 ? 'yes' : 'no']] } });
+        game: '5 ATP per engulfment is a game value; the real cost scales with particle size.' + TAPNOTE,
+        live: () => [['Cup', S.phs.some(P => P.stage === 'cup') ? 'closing' : S.phs.some(P => P.stage === 'bound') ? 'bacterium bound — ready' : 'empty'], ['Mode', lv('WAS') >= 2 ? '⚙ automatic — tap to hurry' : '✋ by hand (' + Math.min(HAND_NEED.WAS[1], S.hand[HAND_NEED.WAS[0]] || 0) + '/' + HAND_NEED.WAS[1] + ' runs)']] } });
     memb('cup', 182, -1.1);
-    pipe(st.cup, { wait: 'bound', run: 'cup', none: 'Nothing bound yet — use the receptors', auto: () => lv('WAS') >= 2,
-      can: () => res('atp') >= 5 ? true : 'Needs 5 ATP (actin polymerisation)', pay: (P, man) => { g.res.add('atp', -5); if (man) g.floatText(st.cup.x, st.cup.y - 1.4, '−5 ATP', '#ff5d73'); },
+    pipe(st.cup, { wait: 'bound', run: 'cup', none: 'nothing bound yet — use the receptors', soon: () => S.phs.some(P => P.stage === 'pull'), soonWhy: 'bacterium being reeled in…', auto: () => lv('WAS') >= 2, lvl: () => lv('WAS'),
+      can: () => res('atp') >= 5 ? true : 'needs 5 ATP (actin polymerisation)', pay: (P, man) => { g.res.add('atp', -5); if (man) g.floatText(st.cup.x, st.cup.y - 1.4, '−5 ATP', '#ff5d73'); },
       dur: () => lv('WAS') >= 3 ? 1.3 : 2.2,
       finish(P) { P.stage = 'early'; P.rab = 5; P.pH = 7.2; P.sp = 3.5; toZone(P, 'nox'); S.stats.engulf++; g.ring(P.x, P.y, '#56c6f0', .5, 2.4, .6); g.floatText(P.x, P.y - 1.3, 'phagosome sealed', '#56c6f0'); } });
 
@@ -683,11 +803,11 @@ CG.registerLevel({
       },
       info: { title: 'NOX2 — the respiratory burst', sub: 'Phagosome membrane · NADPH oxidase', body: 'The membrane part, flavocytochrome b<sub>558</sub> (gp91<sup>phox</sup> = NOX2 from <i>CYBB</i>, plus p22<sup>phox</sup>), sits in the phagosome membrane. On activation the cytosolic subunits p47<sup>phox</sup>, p67<sup>phox</sup>, p40<sup>phox</sup> and the GTPase Rac join it. Electrons from cytosolic NADPH pass through FAD and two hemes across the membrane to O₂ inside the phagosome, making <b>superoxide</b> (O₂•⁻).',
         facts: ['NADPH + 2 O₂ → NADP⁺ + 2 O₂•⁻ + H⁺.', 'Superoxide dismutates to hydrogen peroxide. Neutrophils turn H₂O₂ into hypochlorous acid (bleach) with myeloperoxidase; mature tissue macrophages have little myeloperoxidase.', 'A "respiratory burst" because O₂ uptake jumps — but it is not mitochondrial respiration and is insensitive to cyanide.', 'Chronic granulomatous disease: defective NOX2 (about two-thirds of cases are X-linked <i>CYBB</i> mutations) causes recurrent severe bacterial and fungal infections.'],
-        game: 'Here the burst kills E. coli and pneumococci outright. Really, oxidants, acid, proteases and antimicrobial peptides act together.',
-        live: () => [['Waiting phagosomes', S.phs.filter(P => P.stage === 'early').length], ['Superoxide made', S.stats.nadph * 2 + ' tokens'], ['Automatic', lv('CYBB') >= 2 ? 'yes' : 'no']] } });
-    pipe(st.nox, { wait: 'early', run: 'burst', none: 'No fresh phagosome here', auto: () => lv('CYBB') >= 2,
-      can: () => res('nadph') >= 2 ? true : 'Needs 2 NADPH — run the pentose-phosphate pathway',
-      pay: () => { g.res.add('nadph', -2); S.stats.nadph += 2; },
+        game: 'Here the burst kills E. coli and pneumococci outright. Really, oxidants, acid, proteases and antimicrobial peptides act together.' + TAPNOTE,
+        live: () => [['Waiting phagosomes', S.phs.filter(P => P.stage === 'early').length], ['Superoxide made', S.stats.nadph * 2 + ' tokens'], ['Mode', lv('CYBB') >= 2 ? '⚙ automatic — tap to hurry' : '✋ by hand (' + Math.min(HAND_NEED.CYBB[1], S.hand[HAND_NEED.CYBB[0]] || 0) + '/' + HAND_NEED.CYBB[1] + ' runs)']] } });
+    pipe(st.nox, { wait: 'early', run: 'burst', none: 'no fresh phagosome waiting', auto: () => lv('CYBB') >= 2, lvl: () => lv('CYBB'),
+      can: () => res('nadph') >= 2 ? true : 'needs 2 NADPH — run the PPP',
+      pay: () => { g.res.add('nadph', -2); S.stats.nadph += 2; },      // the start float names the cost
       dur: () => S.act || lv('CYBB') >= 3 ? .9 : 1.6,
       start(P) { g.floatText(P.x, P.y - 1.3, '2 NADPH → 4 O₂•⁻', '#ffd54a'); },
       finish(P) {
@@ -705,12 +825,12 @@ CG.registerLevel({
       },
       info: { title: 'Phagosome maturation', sub: 'Rab5 → Rab7 · V-ATPase acidification', body: 'A fresh phagosome behaves like an early endosome: it carries the GTPase <b>Rab5</b>, which recruits the lipid kinase VPS34 (making PI(3)P) and the tether EEA1. Within minutes Rab5 is replaced by <b>Rab7</b> ("Rab conversion"), the phagosome travels along microtubules towards the cell centre, and <b>V-ATPase</b> pumps protons in.',
         facts: ['V-ATPase is a rotary motor related to ATP synthase but working as a pump: ATP hydrolysis in the V1 head turns the V0 ring, moving roughly 2–4 H⁺ into the lumen per ATP.', 'pH falls from ~7 to ~6 (early phagosome) and to ~5 or below (late phagosome / phagolysosome, ~4.5–5).', 'Rab7 and its effector RILP hook the phagosome to dynein, which carries it towards the microtubule-organising centre.', '<i>M. tuberculosis</i> blocks this step: its phagosome keeps Rab5 but never gains Rab7 or much V-ATPase.'],
-        game: 'Compressed into seconds; in reality ~10–30 minutes.',
-        live: () => [['Waiting', S.phs.filter(P => P.stage === 'wmat' && !P.stuck).length], ['Arrested (Mtb)', S.phs.filter(P => P.stuck && P.stage === 'wmat').length], ['Automatic', lv('ATP6V1A') >= 2 ? 'yes' : 'no']] } });
-    pipe(st.vat, { wait: 'wmat', run: 'mat', none: 'No phagosome waiting to mature', auto: () => lv('ATP6V1A') >= 2,
-      blocked: P => P.kind === 'mtb' && !S.act, blockMsg: 'Blocked by M. tuberculosis (PtpA · SapM) — needs IFN-γ activation',
-      can: () => res('atp') >= 4 ? true : 'Needs 4 ATP (proton pumping)', pay: (P, man) => { g.res.add('atp', -4); if (man) g.floatText(st.vat.x, st.vat.y - 1.4, '−4 ATP', '#ff5d73'); },
-      dur: P => P.kind === 'mtb' ? 4 : lv('ATP6V1A') >= 2 ? 2 : 3,
+        game: 'Compressed into seconds; in reality ~10–30 minutes.' + TAPNOTE,
+        live: () => [['Waiting', S.phs.filter(P => P.stage === 'wmat' && !P.stuck).length], ['Arrested (Mtb)', S.phs.filter(P => P.stuck && P.stage === 'wmat').length], ['Mode', lv('ATP6V1A') >= 2 ? '⚙ automatic — tap to hurry' : '✋ by hand (' + Math.min(HAND_NEED.ATP6V1A[1], S.hand[HAND_NEED.ATP6V1A[0]] || 0) + '/' + HAND_NEED.ATP6V1A[1] + ' runs)']] } });
+    pipe(st.vat, { wait: 'wmat', run: 'mat', none: 'no phagosome waiting to mature', auto: () => lv('ATP6V1A') >= 2, lvl: () => lv('ATP6V1A'),
+      blocked: P => P.kind === 'mtb' && !S.act, blockMsg: 'Blocked by M. tuberculosis (PtpA · SapM) — needs IFN-γ activation', blockWhy: 'Mtb blocks maturation — needs IFN-γ',
+      can: () => res('atp') >= 4 ? true : 'needs 4 ATP (proton pumping)', pay: (P, man) => { g.res.add('atp', -4); if (man) g.floatText(st.vat.x, st.vat.y - 1.4, '−4 ATP', '#ff5d73'); },
+      dur: P => P.kind === 'mtb' ? 4 : lv('ATP6V1A') >= 3 ? 2 : 3,
       start(P) { if (P.kind === 'mtb') g.floatText(P.x, P.y - 1.3, 'IFN-γ: autophagy (IRGM) overrides the block', '#ffffff'); },
       tick(P, p) { P.pH = U.lerp(P.stuck ? 6.4 : 6.5, 5.2, p); P.rab = p > .5 ? 7 : 5; },
       finish(P) { P.stage = 'late'; P.rab = 7; P.stuck = false; toZone(P, 'lys'); S.stats.mat++; g.learn('m_mature'); } });
@@ -723,11 +843,11 @@ CG.registerLevel({
       },
       info: { title: 'Lysosomes and the phagolysosome', sub: 'Acidic digestive organelles (pH ~4.5–5)', body: 'Lysosomes are small acidic sacs holding about 60 kinds of hydrolase. Rab7, the HOPS tethering complex and SNARE proteins fuse them with the late phagosome. <b>Cathepsins</b> (proteases such as cathepsin D, B, L and S), <b>lysozyme</b>, lipases and nucleases then take the bacterium apart; amino acids, sugars and nucleotides are exported to the cytosol and reused.',
         facts: ['A macrophage contains hundreds of lysosomes.', 'LAMP1 and LAMP2 make up a large share of lysosomal membrane protein; their dense sugar coat shields the membrane from its own enzymes.', 'Lysozyme cuts bacterial peptidoglycan; macrophages secrete lots of it (Alexander Fleming described lysozyme in 1922, before penicillin).', 'Most lysosomal enzymes are tagged with mannose-6-phosphate in the Golgi, which routes them to lysosomes.'],
-        game: 'Each digested bacterium returns amino acids and one antigen peptide for MHC class II.',
-        live: () => [['Waiting', S.phs.filter(P => P.stage === 'late').length], ['Digested so far', S.stats.digest], ['Automatic', lv('CTSD') >= 2 ? 'yes' : 'no']] } });
-    pipe(st.lyso, { wait: 'late', run: 'fuse', none: 'No late phagosome here yet', auto: () => lv('CTSD') >= 2,
-      can: () => res('atp') >= 1 ? true : 'Needs 1 ATP', pay: () => g.res.add('atp', -1),
-      dur: () => lv('CTSD') >= 2 ? 2 : 3,
+        game: 'Each digested bacterium returns amino acids and one antigen peptide for MHC class II.' + TAPNOTE,
+        live: () => [['Waiting', S.phs.filter(P => P.stage === 'late').length], ['Digested so far', S.stats.digest], ['Mode', lv('CTSD') >= 2 ? '⚙ automatic — tap to hurry' : '✋ by hand (' + Math.min(HAND_NEED.CTSD[1], S.hand[HAND_NEED.CTSD[0]] || 0) + '/' + HAND_NEED.CTSD[1] + ' runs)']] } });
+    pipe(st.lyso, { wait: 'late', run: 'fuse', none: 'no late phagosome waiting', auto: () => lv('CTSD') >= 2, lvl: () => lv('CTSD'),
+      can: () => res('atp') >= 1 ? true : 'needs 1 ATP', pay: () => { g.res.add('atp', -1, { x: st.lyso.x, y: st.lyso.y - 1.4 }); g.floatText(st.lyso.x + 1.2, st.lyso.y - 2.2, 'lysosomes fuse', '#ff5d8f'); },
+      dur: () => lv('CTSD') >= 3 ? 2 : 3,
       start(P) {
         P.lamp = true;
         for (let i = 0; i < 3; i++) { const a = U.rand(TAU), t = g.token({ x: P.x + Math.cos(a) * 2.6, y: P.y + Math.sin(a) * 2.6, draw: (c, t) => dot(c, t.x, t.y, .3, C.lysosome) }); t.to(P, .6).fade(.2).die(); }
@@ -738,7 +858,7 @@ CG.registerLevel({
         if (P.kind === 'mtb') { S.mtbKilled = true; g.banner({ title: 'M. tuberculosis destroyed', text: 'Acid, cathepsins and antimicrobial peptides such as cathelicidin (LL-37) finished it off — possible only after IFN-γ activation.', kind: 'good', dur: 7 }); }
         g.res.add('aa', P.kind === 'ecoli' ? 5 : 3, { x: P.x, y: P.y - 1 }); S.stats.digest++;
         const pt = g.token({ x: P.x, y: P.y, draw: (c, t) => ves(c, t.x, t.y, .32, '#ff5d8f') });
-        pt.to(st.miic, 1.5).then(() => { S.pep++; }).die();
+        S.pepFly++; pt.to(st.miic, 1.5).then(() => { S.pep++; S.pepFly--; }).die();
         P.stage = 'gone'; P.fade = 1;
       } });
 
@@ -751,11 +871,11 @@ CG.registerLevel({
       badge: () => S.pep || '', badgeColor: '#ff5d8f',
       info: { title: 'MIIC — MHC class II compartment', sub: 'Late endosome / multivesicular body', body: 'HLA-DR α and β chains are made in the ER together with the <b>invariant chain</b> (CD74), which plugs their peptide groove and steers them to this multivesicular compartment. Cathepsins (notably cathepsin S) trim the invariant chain down to a short fragment, <b>CLIP</b>. The chaperone <b>HLA-DM</b> then swaps CLIP for a peptide from the digested bacterium, and the loaded molecule travels to the cell surface.',
         facts: ['Class II peptides are about 13–25 amino acids long and hang out of both ends of the open groove.', 'HLA-DRA barely varies between people, but HLA-DRB1 has thousands of known alleles — so each person presents a different selection of peptides.', 'Class II mostly shows peptides from material taken up from <i>outside</i>; class I mostly shows peptides from proteins made inside the cell (autophagy and cross-presentation blur the line).'],
-        game: 'One digested bacterium yields one peptide token; in reality thousands of different peptides are generated.',
-        live: () => [['Peptides waiting', S.pep], ['Loaded so far', S.stats.loaded]] } });
-    proc(st.miic, { cap: () => 1, time: () => lv('HLA') >= 2 ? 1.2 : 1.8, auto: () => lv('HLA') >= 2,
-      can: () => S.pep < 1 ? 'No peptides yet — digest a bacterium first' : true,
-      start(j) { S.pep--; if (j.manual) g.floatText(st.miic.x, st.miic.y - 1.3, 'CLIP → peptide (HLA-DM)', '#ff8fd8'); },
+        game: 'One digested bacterium yields one peptide token; in reality thousands of different peptides are generated.' + TAPNOTE,
+        live: () => [['Peptides waiting', S.pep], ['Loaded so far', S.stats.loaded], ['Mode', lv('HLA') >= 2 ? '⚙ automatic — tap to hurry' : '✋ by hand']] } });
+    proc(st.miic, { cap: () => 1, time: () => lv('HLA') >= 2 ? 1.2 : 1.8, auto: () => lv('HLA') >= 2, lvl: () => lv('HLA'),
+      can: () => S.pep < 1 ? (S.pepFly ? 'peptide on its way…' : 'no peptide yet — digest a bacterium first') : true,
+      start(j) { S.pep--; if (j.manual) g.floatText(st.miic.x, st.miic.y - 1.3, '−1 peptide: CLIP → peptide (HLA-DM)', '#ff8fd8'); },
       finish() {
         S.stats.loaded++; g.learn('m_mhc');
         const t = g.token({ x: st.miic.x, y: st.miic.y, draw: (c, t) => ves(c, t.x, t.y, .32, '#ff5d8f') });
@@ -778,11 +898,11 @@ CG.registerLevel({
       badge: () => S.glc || '',
       info: { title: 'Glycolysis', sub: 'Cytosol · 10 enzymes · glucose → 2 pyruvate', body: 'The same ten steps as in yeast, with human isoforms. Two ATP are invested (hexokinase, phosphofructokinase), the sugar is split, and four ATP are paid back. Activated macrophages lean heavily on glycolysis — it is fast and also feeds the pentose-phosphate pathway.',
         facts: ['Net: <b>+2 ATP, +2 NADH, 2 pyruvate</b> per glucose.', 'Order: ' + GLY.join(' → '), 'Activated macrophages switch on HK2, PFKFB3 and the PKM2 splice form of pyruvate kinase (gene <i>PKM</i>); PKM2 can also enter the nucleus and help HIF-1α activate genes.', 'NAD⁺ is regenerated by mitochondria or by lactate dehydrogenase (LDHA).'],
-        game: 'NAD⁺ bookkeeping is left out in this level — you mastered it in yeast. Zoom in to read the enzyme names.',
-        live: () => [['Glucose waiting', S.glc], ['Pyruvate waiting', S.pyr], ['Automatic', lv('HIF1A') ? 'yes (HIF-1α)' : 'no']] } });
-    proc(st.glyco, { noRing: true, cap: () => lv('HIF1A') ? 2 : 1, time: () => lv('HIF1A') ? 1.0 : 1.5, auto: () => lv('HIF1A') >= 1,
+        game: 'NAD⁺ bookkeeping is left out in this level — you mastered it in yeast. Zoom in to read the enzyme names.' + TAPNOTE,
+        live: () => [['Glucose waiting', S.glc], ['Pyruvate waiting', S.pyr], ['Mode', lv('HIF1A') ? '⚙ automatic (HIF-1α) — tap to hurry' : '✋ by hand (' + Math.min(3, S.hand.glyco || 0) + '/3 runs)']] } });
+    proc(st.glyco, { noRing: true, cap: () => lv('HIF1A') ? 2 : 1, time: () => lv('HIF1A') ? 1.0 : 1.5, auto: () => lv('HIF1A') >= 1, lvl: () => lv('HIF1A') + 1,
       autoCan: () => S.pyr < 4 && (lv('G6PD') < 2 || res('nadph') >= 6 || S.glc >= 2),
-      can: () => S.glc < 1 ? 'No glucose yet — GLUT1 is importing' : res('atp') < 2 ? 'Needs 2 ATP to prime the sugar' : true,
+      can: () => S.glc < 1 ? 'no glucose yet — GLUT1 is importing' : res('atp') < 2 ? 'needs 2 ATP to prime the sugar' : true,
       start(j) { S.glc--; g.res.add('atp', -2); j.paid = 0; if (j.manual) g.floatText(st.glyco.x - 1.2, st.glyco.y - 1.2, '−2 ATP (investment)', '#ff5d73'); g.learn('m_metab'); },
       tick(j) { if (j.t / j.dur >= .66 && !j.paid) { j.paid = 1; atpPop({ x: U.lerp(LANE.x1, LANE.x2, .66), y: U.lerp(LANE.y1, LANE.y2, .66) }, 2); } },
       finish() { atpPop({ x: LANE.x2, y: LANE.y2 }, 2); S.pyr += 2; S.stats.glyco++; } });
@@ -797,11 +917,11 @@ CG.registerLevel({
       },
       info: { title: 'Pentose-phosphate pathway (oxidative branch)', sub: 'Cytosol · NADPH factory', body: 'G6PD and 6-phosphogluconate dehydrogenase (PGD), with the lactonase PGLS between them, oxidise glucose-6-phosphate to ribulose-5-phosphate and CO₂, loading electrons onto NADP⁺.',
         facts: ['Glucose-6-P + 2 NADP⁺ → ribulose-5-P + CO₂ + 2 NADPH.', 'NADPH feeds NOX2 — and glutathione and thioredoxin, which protect the macrophage from its own oxidants.', 'G6PD deficiency affects roughly 400 million people (it protects against malaria); only the most severe forms weaken the respiratory burst.', 'The non-oxidative branch can return ribulose-5-phosphate carbon to glycolysis.'],
-        game: 'Costs 1 glucose + 1 ATP (hexokinase) → 2 NADPH; recycled carbon is not tracked.',
-        live: () => [['NADPH', Math.floor(res('nadph')) + ' / ' + g.res.cap('nadph')], ['Automatic', lv('G6PD') >= 2 ? 'yes' : 'no']] } });
-    proc(st.ppp, { cap: () => 1, time: () => 1.3, auto: () => lv('G6PD') >= 2, autoCan: () => res('nadph') <= g.res.cap('nadph') - 4,
-      can: () => S.glc < 1 ? 'No glucose yet — GLUT1 is importing' : res('atp') < 1 ? 'Needs 1 ATP (hexokinase)' : res('nadph') > g.res.cap('nadph') - 2 ? 'NADPH pool is full' : true,
-      start() { S.glc--; g.res.add('atp', -1); },
+        game: 'Costs 1 glucose + 1 ATP (hexokinase) → 2 NADPH; recycled carbon is not tracked.' + TAPNOTE,
+        live: () => [['NADPH', Math.floor(res('nadph')) + ' / ' + g.res.cap('nadph')], ['Mode', lv('G6PD') >= 2 ? '⚙ automatic — tap to hurry' : '✋ by hand (' + Math.min(HAND_NEED.G6PD[1], S.hand[HAND_NEED.G6PD[0]] || 0) + '/' + HAND_NEED.G6PD[1] + ' runs)']] } });
+    proc(st.ppp, { cap: () => 1, time: () => 1.3, auto: () => lv('G6PD') >= 2, lvl: () => lv('G6PD'), autoCan: () => res('nadph') <= g.res.cap('nadph') - 4,
+      can: () => S.glc < 1 ? 'no glucose yet — GLUT1 is importing' : res('atp') < 1 ? 'needs 1 ATP (hexokinase)' : res('nadph') > g.res.cap('nadph') - 2 ? 'NADPH pool is full' : true,
+      start(j) { S.glc--; g.res.add('atp', -1); if (j.manual) g.floatText(st.ppp.x, st.ppp.y - 1.2, '−1 glucose −1 ATP → 2 NADPH', '#6cb2ff'); },
       finish() { g.res.add('nadph', 2, { x: st.ppp.x, y: st.ppp.y - 1 }); S.stats.ppp++; g.learn('m_burst'); const t = g.token({ x: st.ppp.x, y: st.ppp.y, draw: (c, t) => D.bubble(c, t.x, t.y, .2, INK) }); t.to(st.ppp.x - 2, st.ppp.y - 2.5, 1.8).fade(.4).die(); } });
     { const r = st.ppp.ready; st.ppp.ready = () => (g.obj.i >= OI('fuel') || res('nadph') < 2) && r(); }
 
@@ -815,7 +935,7 @@ CG.registerLevel({
       can: () => S.pyr < 1 ? 'No pyruvate — run glycolysis first' : true,
       start() { S.pyr--; fly(dPyr, PYR_PILE, st.mito, .8); },
       finish() { atpPop(st.mito, 14); } });
-    st.mito.ready = () => false;
+    st.mito.onClick = null; delete st.mito.ready; delete st.mito.why;     // runs by itself: a tap just shows what it is
 
     /* ---------------- organelles and other machines ---------------- */
     mk({ id: 'prot', name: '26S proteasome', short: 'Proteasome', x: -4.6, y: -4.2, r: .7,
@@ -858,25 +978,26 @@ CG.registerLevel({
     const auto = (first, more) => l => l === 2 ? first : more;
     const nf = () => S.nfkb ? true : 'Induced by NF-κB — relay the TLR4 signal first';
     const early = () => g.obj.i >= OI('mop') ? true : 'Finish the guided steps first';
-    g.shop.add({ id: 'MARCO', gene: 'MARCO', title: 'Scavenger receptor MARCO', group: 'Phagocytosis line', max: 2, level: 1, er: true, dest: 'recog', col: '#7ad7ff', req: early, cost: cost([0, 0, 40], [0, 0, 12]),
-      desc: () => 'More scavenger receptors: the macrophage grabs nearby bacteria <b>by itself</b>.', onBuy: express });
-    g.shop.add({ id: 'WAS', gene: 'WAS · ACTR2/3', title: 'WASP + Arp2/3 complex', group: 'Phagocytosis line', max: 3, level: 1, dest: 'cup', col: '#ff8ca0', req: early, cost: cost([0, 0, 40, 70], [0, 0, 12, 18]),
-      desc: auto('Enough actin machinery that bound bacteria are engulfed <b>automatically</b>.', 'More Arp2/3: cups close in ~1 s instead of 2.'), onBuy: express });
-    g.shop.add({ id: 'CYBB', gene: 'CYBB (NOX2)', title: 'NADPH oxidase gp91phox', group: 'Phagocytosis line', max: 3, level: 1, er: true, dest: 'nox', col: '#ffd166', req: early, cost: cost([0, 0, 40, 70], [0, 0, 12, 18]),
-      req: () => lv('CYBB') + g.shop.by.CYBB.pending >= 2 && !S.act ? 'Further induced by IFN-γ (STAT1)' : early(),
-      desc: auto('More NOX2 in phagosome membranes: the oxidative burst fires <b>automatically</b> (2 NADPH each).', 'IFN-γ-boosted NOX2: faster bursts.'), onBuy: express });
-    g.shop.add({ id: 'ATP6V1A', gene: 'ATP6V1A', title: 'V-ATPase catalytic subunit', group: 'Phagocytosis line', max: 2, level: 1, dest: 'vat', col: '#5ab8e0', req: early, cost: cost([0, 0, 40], [0, 0, 12]),
-      desc: () => 'More proton pumps: phagosomes acidify and mature <b>automatically</b> (4 ATP each).', onBuy: express });
-    g.shop.add({ id: 'CTSD', gene: 'CTSD · LAMP1', title: 'Lysosome genes (TFEB targets)', group: 'Phagocytosis line', max: 2, level: 1, er: true, dest: 'lyso', col: '#ff5d8f', req: early, cost: cost([0, 0, 45], [0, 0, 14]),
-      desc: () => 'More lysosomes and cathepsins: late phagosomes fuse and digest <b>automatically</b>.', onBuy: express });
-    g.shop.add({ id: 'HLA', gene: 'HLA-DRA · CD74', title: 'MHC class II + invariant chain', group: 'Phagocytosis line', max: 2, level: 1, er: true, dest: 'miic', col: '#ffb3e6', req: early, cost: cost([0, 0, 40], [0, 0, 12]),
-      desc: () => 'More HLA-DR: peptides are loaded and presented <b>automatically</b>.', onBuy: express });
+    const gate = id => () => { const e = early(); return e !== true ? e : handLock(id); };     // automation is earned: run it by hand first
+    g.shop.add({ id: 'MARCO', gene: 'MARCO', title: 'Scavenger receptor MARCO', group: 'Phagocytosis line', max: 2, level: 1, er: true, dest: 'recog', col: '#7ad7ff', req: gate('MARCO'), cost: cost([0, 0, 30], [0, 0, 8]),
+      desc: () => 'More scavenger receptors: the macrophage grabs nearby bacteria <b>by itself</b> — slowly; tap to grab at once.', onBuy: express });
+    g.shop.add({ id: 'WAS', gene: 'WAS · ACTR2/3', title: 'WASP + Arp2/3 complex', group: 'Phagocytosis line', max: 3, level: 1, dest: 'cup', col: '#ff8ca0', req: gate('WAS'), cost: cost([0, 0, 30, 70], [0, 0, 8, 18]),
+      desc: auto('Enough actin machinery that bound bacteria are engulfed <b>by itself</b> — slowly; tap to hurry.', 'More Arp2/3: cups close faster on their own.'), onBuy: express });
+    g.shop.add({ id: 'CYBB', gene: 'CYBB (NOX2)', title: 'NADPH oxidase gp91phox', group: 'Phagocytosis line', max: 3, level: 1, er: true, dest: 'nox', col: '#ffd166', req: early, cost: cost([0, 0, 30, 70], [0, 0, 8, 18]),
+      req: () => lv('CYBB') + g.shop.by.CYBB.pending >= 2 && !S.act ? 'Further induced by IFN-γ (STAT1)' : gate('CYBB')(),
+      desc: auto('More NOX2 in phagosome membranes: the oxidative burst fires <b>by itself</b> (2 NADPH each) — slowly; tap to hurry.', 'IFN-γ-boosted NOX2: faster bursts on their own.'), onBuy: express });
+    g.shop.add({ id: 'ATP6V1A', gene: 'ATP6V1A', title: 'V-ATPase catalytic subunit', group: 'Phagocytosis line', max: 3, level: 1, dest: 'vat', col: '#5ab8e0', req: gate('ATP6V1A'), cost: cost([0, 0, 30, 70], [0, 0, 8, 18]),
+      desc: auto('More proton pumps: phagosomes acidify and mature <b>by themselves</b> (4 ATP each) — slowly; tap to hurry.', 'Still more V-ATPase: phagosomes acidify faster on their own.'), onBuy: express });
+    g.shop.add({ id: 'CTSD', gene: 'CTSD · LAMP1', title: 'Lysosome genes (TFEB targets)', group: 'Phagocytosis line', max: 3, level: 1, er: true, dest: 'lyso', col: '#ff5d8f', req: gate('CTSD'), cost: cost([0, 0, 35, 75], [0, 0, 10, 20]),
+      desc: auto('More lysosomes and cathepsins: late phagosomes fuse and digest <b>by themselves</b> — slowly; tap to hurry.', 'TFEB drives lysosome biogenesis further: digestion runs faster on its own.'), onBuy: express });
+    g.shop.add({ id: 'HLA', gene: 'HLA-DRA · CD74', title: 'MHC class II + invariant chain', group: 'Phagocytosis line', max: 2, level: 1, er: true, dest: 'miic', col: '#ffb3e6', req: gate('HLA'), cost: cost([0, 0, 30], [0, 0, 8]),
+      desc: () => 'More HLA-DR: peptides are loaded and presented <b>by themselves</b> — slowly; tap to hurry.', onBuy: express });
     g.shop.add({ id: 'FCGR', gene: 'FCGR2A', title: 'Fcγ receptor IIA (CD32A)', group: 'Phagocytosis line', max: 1, level: 0, er: true, dest: 'recog', col: '#ffb3e6', req: early, cost: cost([0, 40], [0, 12]),
       desc: () => 'Grabs bacteria coated with IgG antibody — your way to catch encapsulated pneumococci here (in reality complement receptors help too).', onBuy: express });
-    g.shop.add({ id: 'G6PD', gene: 'G6PD', title: 'Glucose-6-phosphate dehydrogenase', group: 'Energy', max: 2, level: 1, dest: 'ppp', col: '#6ec6ff', req: early, cost: cost([0, 0, 35], [0, 0, 10]),
-      desc: () => 'The pentose-phosphate pathway keeps NADPH topped up <b>automatically</b> (competes with glycolysis for glucose).', onBuy: express });
-    g.shop.add({ id: 'HIF1A', gene: 'HIF1A', title: 'Glycolytic switch (HIF-1α)', group: 'Energy', max: 1, level: 0, dest: 'nuc', col: '#7CFC8A', cost: cost([0, 35], [0, 12]), req: nf,
-      desc: () => 'HIF-1α induces GLUT1, HK2, PFKFB3, LDHA and MCT4: faster glucose import and <b>automatic</b> glycolysis (excess pyruvate leaves as lactate).',
+    g.shop.add({ id: 'G6PD', gene: 'G6PD', title: 'Glucose-6-phosphate dehydrogenase', group: 'Energy', max: 2, level: 1, dest: 'ppp', col: '#6ec6ff', req: gate('G6PD'), cost: cost([0, 0, 28], [0, 0, 7]),
+      desc: () => 'The pentose-phosphate pathway keeps NADPH topped up <b>by itself</b> — slowly; tap to hurry (competes with glycolysis for glucose).', onBuy: express });
+    g.shop.add({ id: 'HIF1A', gene: 'HIF1A', title: 'Glycolytic switch (HIF-1α)', group: 'Energy', max: 1, level: 0, dest: 'nuc', col: '#7CFC8A', cost: cost([0, 28], [0, 8]), req: () => nf() !== true ? nf() : handLock('HIF1A'),
+      desc: () => 'HIF-1α induces GLUT1, HK2, PFKFB3, LDHA and MCT4: faster glucose import and glycolysis that runs <b>by itself</b> — tap to hurry (excess pyruvate leaves as lactate).',
       onBuy: express, onGrant: () => { g.learn('m_metab'); } });
     g.shop.add({ id: 'TNF', gene: 'TNF', title: 'Tumour necrosis factor', group: 'Cytokines (NF-κB targets)', max: 1, level: 0, er: true, dest: 'secrete', col: '#ff7a59', cost: cost([0, 40], [0, 10]), req: nf,
       desc: () => 'Activates the capillary wall: plasma (antibodies, complement) and white cells get in. Raises inflammation a lot; costs ATP to keep secreting.',
@@ -899,26 +1020,26 @@ CG.registerLevel({
       { id: 'load', text: 'Load a peptide onto HLA-DR', why: 'Click the <b>MIIC</b>: HLA-DM swaps CLIP for the bacterial peptide.', hint: 'A peptide has reached the MHC class II compartment. Click the <b>MIIC</b> to load it and send it to the surface.', target: 'miic', check: () => S.stats.loaded >= 1 },
       { id: 'fuel', text: 'Refuel: run glycolysis and the PPP', why: 'ATP comes from glycolysis + mitochondria; NADPH from the PPP. Run each of them twice.', hint: 'Click <b>Glycolysis</b> (2 ATP in, 4 out; mitochondria burn the pyruvate for 28 more) and the <b>PPP</b> (glucose → 2 NADPH).', target: 'glyco',
         check: () => S.stats.glyco >= 2 && S.stats.ppp >= 2, progress: () => [Math.min(2, S.stats.glyco) + Math.min(2, S.stats.ppp), 4] },
-      { id: 'mop', text: 'Eat the other four bacteria', why: 'Run several phagosomes down the line at once — each station works on the oldest one waiting.', hint: 'Grab, engulf, burn, acidify, digest: keep the whole line busy. Watch ATP and NADPH and refuel when they run low.', target: 'recog',
+      { id: 'mop', text: 'Run the whole line by hand ×4: eat the other bacteria', why: 'One tap per station per bacterium — learn the loop. Each gene that automates a station unlocks once you have run that station by hand a few times.', hint: 'Grab, engulf, burn, acidify, digest, load: keep several phagosomes moving at once — each station works on the oldest one waiting. Refuel ATP and NADPH when they run low.', target: 'recog',
         check: () => liveCount() === 0 && S.stats.kills >= 5, progress: () => [Math.min(5, S.stats.kills), 5] },
       { id: 'tlr', text: 'Sense LPS: relay the TLR4 signal', why: 'Click <b>TLR4</b> and follow the kinase cascade to the nucleus.', hint: 'LPS shed by the E. coli is binding TLR4. Click <b>TLR4</b>: MyD88 → IRAKs → TRAF6 → TAK1 → IKK → IκBα destroyed → NF-κB into the nucleus.', target: 'tlr4',
         onStart: () => { S.allowTLR = true; lagOver(); }, check: () => S.nfkb },
-      { id: 'line', text: 'Kill 13 more bacteria, automate 3 steps', why: 'Bacteria multiply and keep arriving. Digested ones refund amino acids — spend them on <b>genes</b>.', hint: 'Fully expressed genes run their station by themselves. You cannot afford them all yet — pick the steps that slow you down most.',
-        onStart: () => { S.k0 = S.stats.kills; }, check: () => n2() >= 3 && S.stats.kills - S.k0 >= 13, progress: () => [Math.min(3, n2()) + Math.min(13, S.stats.kills - S.k0), 16] },
+      { id: 'line', text: 'Kill 16 more bacteria, automate 3 steps', why: 'Bacteria multiply and keep arriving. Digested ones refund amino acids — spend them on <b>genes</b>.', hint: 'Upgraded stations (⚙) run by themselves, but slowly — <b>tap them to hurry</b>. You cannot afford every gene yet: automate the steps that slow you down most.',
+        onStart: () => { S.k0 = S.stats.kills; }, check: () => n2() >= 3 && S.stats.kills - S.k0 >= 16, progress: () => [Math.min(3, n2()) + Math.min(16, S.stats.kills - S.k0), 19] },
       { id: 'help', text: 'TNF + CXCL8: neutrophils eat 6 bacteria', why: 'A big inoculum arrived. CXCL8 calls neutrophils; TNF makes the capillary leaky so they (and plasma) get in.', hint: 'Express <i>TNF</i> and <i>CXCL8</i>. Neutrophils crawl out of the capillary below and eat bacteria — but they also inflame the tissue.',
         onStart: bigWave, check: () => lv('TNF') && lv('CXCL8') && S.stats.neuKill - S.nk0 >= 6, progress: () => [lv('TNF') + lv('CXCL8') + Math.min(6, S.stats.neuKill - S.nk0), 8] },
-      { id: 'hyp', text: 'Weather the hypoxia: switch on HIF1A', why: 'Fluid seeps into the alveolus: O₂ falls and mitochondria slow down — but glycolysis needs no oxygen.', hint: 'Express <i>HIF1A</i> (the glycolytic switch) and keep <b>glycolysis</b> running. (Really, low O₂ mainly stops HIF-1α protein from being destroyed; here you buy the gene.) The fluid clears in about half a game-hour — real oedema takes hours to days.', target: 'glyco',
+      { id: 'hyp', text: 'Weather the hypoxia: switch on HIF1A', why: 'Fluid seeps into the alveolus: O₂ falls and mitochondria slow down — but glycolysis needs no oxygen.', hint: 'Express <i>HIF1A</i> (the glycolytic switch) and keep <b>glycolysis</b> running. (Really, low O₂ mainly stops HIF-1α protein from being destroyed; here you express the gene.) The fluid clears in about half a game-hour — real oedema takes hours to days.',
         onStart: () => { S.edema = 32; }, check: () => lv('HIF1A') && S.edema <= 0, progress: () => [lv('HIF1A') * 10 + Math.round(32 - Math.max(0, S.edema)), 42] },
       { id: 'effero', text: 'Clear away 3 dead neutrophils', why: 'Eating dying neutrophils (efferocytosis) stops them spilling toxins, calms inflammation, returns amino acids.', hint: 'Click the grey <b>apoptotic neutrophils</b> as they appear. This also lets you express <i>IL10</i> — but careful: some inflammation is still useful.',
         onStart: () => { S.ef0 = S.stats.effero; }, check: () => S.stats.effero - S.ef0 >= 3, progress: () => [Math.min(3, S.stats.effero - S.ef0), 3] },
       { id: 'spn', text: 'Destroy the encapsulated pneumococci', why: 'Inflammation lets IgG and complement in; once coated, FcγRIIA (or a neutrophil) can grab them.', hint: 'The blue diplococci have a slippery capsule. Wait for IgG to coat them (pink Ys) — more inflammation coats them faster — and express <i>FCGR2A</i> so your receptors can hold on.',
         onStart: startSpn, check: () => S.spnOn && spnAlive() === 0, progress: () => [Math.max(0, S.spnN - spnAlive()), S.spnN] },
-      { id: 'mtb', text: 'A different rod: engulf it', why: 'A thin, waxy bacterium has landed next to you. Eat it like the others and watch what happens.', hint: 'Grab the brown rod with your <b>receptors</b> and run it through NOX2 and on towards V-ATPase.', target: 'recog',
+      { id: 'mtb', text: 'A different rod: engulf it', why: 'A thin, waxy bacterium has landed next to you. Eat it like the others and watch what happens.', hint: 'Grab the brown rod with your <b>receptors</b> and run it through NOX2 and on towards V-ATPase.',
         onStart: startMtb, check: () => S.mtbStuck },
-      { id: 'pres', text: 'Present 4 new peptide–HLA-DR complexes', why: 'Only a helper T cell can break the block: it must see what you have eaten.', hint: 'Keep digesting bacteria and loading peptides at the <b>MIIC</b>.', target: 'miic',
+      { id: 'pres', text: 'Present 4 new peptide–HLA-DR complexes', why: 'Only a helper T cell can break the block: it must see what you have eaten.', hint: 'Keep digesting bacteria and loading peptides at the <b>MIIC</b>.',
         onStart: () => { S.pr0 = S.stats.presented; }, check: () => S.stats.presented - S.pr0 >= 4, progress: () => [Math.min(4, S.stats.presented - S.pr0), 4], onDone: startT },
-      { id: 'ifn', text: 'Receive IFN-γ: click the IFN-γ receptor', why: 'The T cell recognised your peptides and answers with IFN-γ → JAK1/2 → STAT1.', hint: 'Wait for the T cell to dock and release IFN-γ, then click <b>IFNGR</b> to send STAT1 to the nucleus.', target: 'ifngr', check: () => S.act },
-      { id: 'kill', text: 'Kill M. tuberculosis, clear the infection', why: 'Activated, you can push the Mtb phagosome on to Rab7, acid and lysosomes. No new bacteria arrive — mop up.', hint: 'Click <b>V-ATPase</b> and then <b>Lysosomes</b> for the arrested phagosome, and keep eating until no live bacteria are left.', target: 'vat',
+      { id: 'ifn', text: 'Receive IFN-γ: click the IFN-γ receptor', why: 'The T cell recognised your peptides and answers with IFN-γ → JAK1/2 → STAT1.', hint: 'Wait for the T cell to dock and release IFN-γ, then click <b>IFNGR</b> to send STAT1 to the nucleus.', check: () => S.act },
+      { id: 'kill', text: 'Kill M. tuberculosis, clear the infection', why: 'Activated, you can push the Mtb phagosome on to Rab7, acid and lysosomes. No new bacteria arrive — mop up.', hint: 'Click <b>V-ATPase</b> and then <b>Lysosomes</b> for the arrested phagosome, and keep eating until no live bacteria are left.',
         onStart: () => { S.waves = false; S.clr0 = Math.max(1, liveCount()); }, check: () => S.mtbKilled && liveCount() === 0, progress: () => [Math.max(0, S.clr0 - liveCount()), S.clr0] },
       { id: 'res', text: 'Resolve: IL10, inflammation < 25 % for 20 s', why: 'Stopping in time protects the lung. IL-10 and eating dead neutrophils switch off the response.', hint: 'Express <i>IL10</i> and click any apoptotic neutrophils (efferocytosis). Inflammation must stay below 25 % for twenty minutes.',
         onStart: () => { S.calm = 0; }, check: () => lv('IL10') >= 1 && S.calm >= 20, progress: () => [Math.min(20, Math.floor(S.calm)), 20], onDone: () => g.after(1.5, finish) },
@@ -975,7 +1096,7 @@ CG.registerLevel({
       if (b.y > WALL - 1.2) b.y = WALL - 1.2;
       b.rot = b.kind === 'ecoli' ? b.h : b.rot + dt * .15;
       if (b.kind === 'spn' && b.op < 1) {
-        b.op = Math.min(1, b.op + dt * (.013 + res('infl') * .0007) * b.opk);
+        b.op = Math.min(1, b.op + dt * (.024 + res('infl') * .0012) * b.opk);
         if (b.op >= 1 && !S.opSeen) { S.opSeen = true; g.toast('A pneumococcus is now <b>opsonised</b> with IgG and C3b. ' + (lv('FCGR') ? 'Your FcγRIIA can grab it.' : 'Express <i>FCGR2A</i> to grab it.'), 'good'); }
       }
       if (S.grow && b.kind !== 'mtb' && S.bugs.length < BUGCAP) {
@@ -988,11 +1109,12 @@ CG.registerLevel({
         }
       }
     }
-    if (S.waves) { S.waveT += dt; if (S.waveT > 28) { S.waveT = S.bugs.length > 14 ? 18 : 0; if (S.bugs.length <= 14) wave(); } }
+    if (S.waves && g.obj.i !== OI('mtb')) { S.waveT += dt; if (S.waveT > 28) { S.waveT = S.bugs.length > 14 ? 18 : 0; if (S.bugs.length <= 14) wave(); } }
     if (g.obj.i === OI('res')) S.calm = lv('IL10') && res('infl') < 25 ? S.calm + dt : Math.max(0, S.calm - 2 * dt);
-    if (lv('MARCO') >= 2) { S.bindT += dt; if (S.bindT > .6) { S.bindT = 0; bind(false); } }
+    if (lv('MARCO') >= 2 && dockFree()) { S.bindT += dt; if (S.bindT > .8 / AUTO_RATE[2]) { S.bindT = 0; bind(false); } }     // automatic grabbing, slow; a tap grabs at once
     updPhs(dt); updNeus(dt); updT(dt); updInfl(dt); updSecretion(dt); updExpression(dt);
-    if (g.obj.i === 6 && S.stats.glyco >= 1 && S.stats.ppp < 1 && g.hintTarget === 'glyco') g.hint('Now click the <b>pentose-phosphate pathway</b>: glucose → 2 NADPH for NOX2.', 'ppp');
+    if (g.obj.i === OI('fuel') && S.stats.glyco >= 1 && S.stats.ppp < 1 && !S.pppHint) { S.pppHint = true; g.hint('Now click the <b>pentose-phosphate pathway</b>: glucose → 2 NADPH for NOX2.', 'ppp'); }
+    guide();
     for (const r of S.rbc) { r.x += 1.6 * dt; if (r.x > WX + WW + 4) r.x -= WW + 8; }
     for (const p of S.fluid) { p.x += p.vx * dt; p.y += p.vy * dt; p.a += dt * .4; if (p.x < WX) p.x += WW; if (p.x > WX + WW) p.x -= WW; if (p.y < WY) p.y = WALL - .5; if (p.y > WALL - .4) p.y = WY + .5; }
     g.res.set('bac', liveCount());
@@ -1154,7 +1276,17 @@ CG.registerLevel({
   },
 
   onClick(_, wx, wy) {
-    for (const b of S.bugs) if (U.dist(wx, wy, b.x, b.y) < 1.5) { g.select({ name: BUGINFO[b.kind].title, info: BUGINFO[b.kind] }); return; }
+    const [sx, sy] = g.w2s(wx, wy), m = S.meterRect;
+    if (m && sx >= m[0] && sx <= m[0] + m[2] && sy >= m[1] && sy <= m[1] + m[3]) {          // the inflammation / damage card: show what the meters mean
+      const d = g.res.d[sy < m[1] + m[3] * .45 ? 'infl' : 'dmg']; g.select({ name: d.name, info: { title: d.name, sub: 'Meter · ' + Math.round(d.v) + ' %', body: d.desc } }); return;
+    }
+    let bestP = null, bd = 1.6;                    // a tap on a phagosome (or a caught bacterium) acts through the station that handles its stage
+    for (const P of S.phs) { const d = U.dist(wx, wy, P.x, P.y); if (P.stage !== 'gone' && d < bd) { bd = d; bestP = P; } }
+    if (bestP) { const s = st[STAGE_ST[bestP.stage]]; if (s) { S.prefP = bestP; g.tap(s); S.prefP = null; return; } }
+    for (const b of S.bugs) if (U.dist(wx, wy, b.x, b.y) < 1.5) {
+      g.select({ name: BUGINFO[b.kind].title, info: BUGINFO[b.kind] });
+      g.floatText(b.x, b.y - 1.2, bindable(b) ? 'grab it with your receptors' : 'capsule: receptors cannot hold it yet', '#ffffff'); return;
+    }
     for (const n of S.neus) if (U.dist(wx, wy, n.x, n.y) < 6) { g.select({ name: 'Neutrophil', info: NEUINFO }); return; }
     if (wy > WALL + .8 && wy < WALL + 6) g.select({ name: 'Capillary', info: CAPINFO });
   },

@@ -77,6 +77,46 @@ function lab(t, wx, wy, o) {
   const p = g.s2w(U.clamp(sx, lo, Math.max(lo, hi)), U.clamp(sy, V.y0 + 14, V.y1 - 10)); g.label(t, p[0], p[1], o);
 }
 function mk(o) { const s = g.addStation(o); st[o.id] = s; return s; }
+
+/* ---------------- THE INTERACTION RULE (same as every level, see design/STYLE.md) ----------------
+   Hand-run (✋): until CLN3 is expressed, every START is a tap on a waiting cell; CLN3 stays locked until you did it HAND_STARTS times.
+   Automatic (⚙): afterwards the colony grows by itself, but only at autoPace() of the speed its growth law allows.
+   Every tap — on a cell (while ≤ 64) or on the colony / its growing rim — hurries it: a single cell jumps 45 % through its
+   current phase; the colony gets PUSH_TAP seconds of full-speed growth (stored up to PUSH_MAX, so it never exceeds the real rate).
+   Each growth programme (SFP1·IFH1, HXT1·HXT3) makes the colony faster on its own, so tapping matters less later. */
+const HAND_STARTS = 12, PUSH_TAP = 1.5, PUSH_MAX = 6, CELL_HURRY = .45;
+const handLock = () => S.stats.manual >= HAND_STARTS ? true : 'Pass START by hand first (' + S.stats.manual + '/' + HAND_STARTS + ')';
+const autoPace = () => .4 + .1 * lv('SFP') + .1 * lv('HXT');
+const pace = () => !lv('CLN3') ? 1 : S.push > 0 ? 1 : autoPace();
+const colGrowing = () => S.mode === 'colony' && lam() * growFrac() > 1e-3;
+function tapped(x, y, txt) {                       // every hurry tap names what it did
+  S.stats.taps++; S.hurrySeen = true; CG.sfx('pop');
+  g.floatText(x, y - 18 * g.px, txt, C.hi);
+}
+/* why a tap on the colony would not hurry it right now ('' = it would) */
+function colWhy() {
+  if (S.mode !== 'colony') return '';
+  if (S.heat) return 'heat shock — growth has stalled';
+  if (S.phase === 'diauxic') return S.snf1 ? 'diauxic lag — express HAP4 · ADR1 · CAT8' : 'out of glucose — activate Snf1 first';
+  if (S.phase === 'stat') return S.dry && !S.woken ? 'drying plate — no food, no growth' : 'no carbon left — not growing';
+  return colGrowing() ? '' : 'not growing right now';
+}
+function hurryColony(x, y) {                       // a tap on the colony: a short burst of full-speed growth
+  if (!colGrowing()) return false;
+  S.push = Math.min(PUSH_MAX, S.push + PUSH_TAP); S.pushT = g.t;
+  g.ring(x, y, C.hi, 6 * g.px, 40 * g.px, .4); tapped(x, y, 'hurried: full speed ' + Math.ceil(S.push) + ' s'); return true;
+}
+function hurryCell(c) {                            // a tap on one cell after CLN3: it moves 45 % further through its phase
+  if (c.st === 'G1') c.p = Math.min(1, c.p + CELL_HURRY); else if (c.st === 'bud') c.bp = Math.min(.999, c.bp + CELL_HURRY); else return;
+  g.ring(c.x, c.y, C.hi, c.r * .6, c.r * 1.6, .35); tapped(c.x, c.y - c.r, c.st === 'G1' ? 'hurried: G1 +45 %' : 'hurried: bud +45 %');
+}
+function cellWhy(c) {
+  if (c.st === 'old') return 'senescent — divides no more';
+  if (lv('CLN3')) return '';
+  if (c.st === 'G1') return 'growing in G1 — not at START yet';
+  if (c.st === 'bud') return 'budding — splits off by itself';
+  return '';
+}
 function setPhase(p) { if (S.phase === p) return; S.phase = p; S.bands.push({ h: bioH(), ph: p }); }
 
 /* ---------------- growth law / proteome ---------------- */
@@ -129,20 +169,21 @@ function nudge() {
   const b = best(['low', 'mid', 'high']);
   return b && b.v > lamPot() * 1.03 + 1e-4 ? advice() : null;
 }
-function say(s, txt) { g.floatText(s.x, s.y - 18 * g.px, txt, '#ff5d73'); CG.sfx('bad'); }
-function afterAlloc() { S.stats.allocClicks++; const l = lam(); g.floatText(st.pS.x, st.pS.y - 26 * g.px, l > .005 ? 'doubling ' + hm(LN2 / l) : 'no growth', C.atp); }
-function clickR() {
-  const a = alloc();
-  if (a.R + .05 > rMax() + 1e-9) return say(st.pR, lv('SFP') ? 'Ribosomes at their maximum (40 %)' : 'Max 25 % — express SFP1 · IFH1 for more');
-  if (a.E - .05 < E_MIN - 1e-9) return say(st.pR, 'Enzymes already at the minimum (10 %)');
-  S.R = r2(a.R + .05); afterAlloc();
+function afterAlloc(what) {
+  S.stats.allocClicks++; const l = lam();
+  g.floatText(st.pS.x, st.pS.y - 26 * g.px, what + ' · ' + (l > .005 ? 'doubling ' + hm(LN2 / l) : 'no growth'), C.atp); CG.sfx('pop');
 }
-function clickE() {
+/* why a slice tap would change nothing ('' = it would); the engine shows this as the answer */
+function whyR() {
   const a = alloc();
-  if (a.R - .05 < R_MIN - 1e-9) return say(st.pE, 'Ribosomes already at the minimum (10 %)');
-  S.R = r2(a.R - .05); afterAlloc();
+  if (a.R + .05 > rMax() + 1e-9) return lv('SFP') ? 'ribosomes at their maximum (40 %)' : 'max 25 % — express SFP1 · IFH1 for more';
+  if (a.E - .05 < E_MIN - 1e-9) return 'enzymes at their minimum (10 %) — lower stress first';
+  return '';
 }
-function clickS() { S.sLvl = SL_NEXT[S.sLvl]; S.R = r2(alloc().R); afterAlloc(); }
+const whyE = () => alloc().R - .05 < R_MIN - 1e-9 ? 'ribosomes at their minimum (10 %)' : '';
+function clickR() { if (whyR()) return; S.R = r2(alloc().R + .05); afterAlloc('ribosomes ' + Math.round(S.R * 100) + ' %'); }
+function clickE() { if (whyE()) return; S.R = r2(alloc().R - .05); afterAlloc('enzymes ' + Math.round(alloc().E * 100) + ' %'); }
+function clickS() { S.sLvl = SL_NEXT[S.sLvl]; S.R = r2(alloc().R); afterAlloc('stress ' + SL_NAME[S.sLvl]); }
 
 /* ---------------- carbon budget ---------------- */
 function carbonUse(dN, dt) {
@@ -158,7 +199,16 @@ function newCell(o) {
   S.cells.push(c);
   c.station = g.addStation({ id: 'cell' + c.id, isCell: true, name: 'Cell', x: c.x, y: c.y, r: c.r, noLabel: true,
     ready: () => c.st === 'ready' || (c.founder && ((g.obj.i === 0 && !S.inspected) || (S.seek && !S.found && S.objT > 7))),
-    onClick: () => { if (c.founder) { S.inspected = true; if (S.seek && !S.found) { S.found = true; g.ring(c.x, c.y, C.membrane, c.r, c.r * 3, .8); } } if (c.st === 'ready') startBud(c, true); },
+    mode: () => lv('CLN3') ? 'auto' : 'hand', canHurry: () => !!lv('CLN3') && (c.st === 'G1' || c.st === 'bud'), why: () => cellWhy(c),
+    onClick: () => {
+      let note = '';
+      if (c.founder) {
+        if (!S.inspected) { S.inspected = true; note = 'the founder · ' + c.scars.length + ' bud scars'; }
+        if (S.seek && !S.found) { S.found = true; note = 'found her: ' + c.scars.length + ' bud scars'; g.ring(c.x, c.y, C.membrane, c.r, c.r * 3, .8); }
+      }
+      if (c.st === 'ready') startBud(c, true); else if (lv('CLN3')) hurryCell(c);
+      else if (note) g.floatText(c.x, c.y - c.r - .5, note, C.atp);
+    },
     info: () => cellInfo(c) });
   return c;
 }
@@ -200,7 +250,7 @@ function relax(dt) {
   for (const c of S.cells) { c.x += c.fx * k - c.x * .015 * dt; c.y += c.fy * k - c.y * .015 * dt; }
 }
 function updCells(dt) {
-  const Dg = dGame();
+  const Dg = dGame() / pace();
   for (const c of S.cells.slice()) {
     if (c.st === 'G1') {
       c.p = Math.min(1, c.p + dt / (c.g1 * Dg)); c.r = U.lerp(c.r0, c.rS, c.p);
@@ -231,8 +281,9 @@ function switchToColony() {
 
 /* ---------------- population model ---------------- */
 function updColony(dt, dtH) {
-  const fg = growFrac(), dN = S.N * lam() * fg * dtH;
+  const fg = growFrac(), dN = S.N * lam() * fg * pace() * dtH;
   S.N += dN; carbonUse(dN, dt);
+  if (S.push > 0) S.push = Math.max(0, S.push - dt);
   const f = S.fd;                                   // founder: buried in the centre, divides only while the centre is fed
   if (f.alive && S.phase === 'log' && fg > .8 && !S.heat) {
     f.p += dt / (.85 * dGame() * (1 + Math.max(0, f.scars - 15) * .07));
@@ -315,8 +366,15 @@ function sigClick() {
       S.rim15 = true; const n = S.N; S.price.TPS = nice(5 * n); S.price.GSY = nice(3 * n);
       g.learn('c_quiescence'); g.toast('Rim15 is active: <i>TPS1 · TPS2</i> and <i>GSY2 · GLG1</i> can now be expressed.', 'good');
     });
-  } else say(st.sig, S.snf1 && !S.rim15 && S.phase === 'post' ? 'Ethanol is still there — keep growing' : 'Nothing to signal right now');
+  }                                                  // otherwise nothing happens and the engine shows sigWhy()
 }
+function sigWhy() {
+  if (S.sigBusy) return 'signal on its way…';
+  if (!S.snf1) return S.phase === 'diauxic' ? '' : 'glucose still ' + res('glc').toFixed(res('glc') < 10 ? 1 : 0) + ' mM — Snf1 stays off';
+  if (!S.rim15) return S.phase === 'stat' ? '' : S.phase === 'diauxic' ? 'Snf1 active — express HAP4 · ADR1 · CAT8' : 'ethanol still ' + Math.round(res('eth')) + ' mM — Rim15 waits';
+  return 'Snf1 and Rim15 already active';
+}
+const sigReady = () => !S.sigBusy && ((S.phase === 'diauxic' && !S.snf1) || (S.phase === 'stat' && !S.rim15));
 
 function finish() {
   g.hint(null);
@@ -343,7 +401,7 @@ function cellInfo(c) {
       'Bud scars stain brightly with the chitin dye Calcofluor white. A new bud never forms on an old scar.',
       'A mother produces roughly 20–30 daughters before she stops dividing (replicative lifespan; ~25 on average for common lab strains).',
       'Even genetically identical cells differ: cycle times in the same colony vary by tens of percent (noise in gene expression and size at birth).'],
-    game: 'Until you express <i>CLN3</i>, cells wait at START for your click; real cells decide by themselves (even cells lacking <i>CLN3</i> still pass START, just at a larger size, because Bck2 — an activator, not a cyclin — can switch on the G1/S genes instead). Time is compressed: 1 s of play ≈ 10 min.',
+    game: 'Until you express <i>CLN3</i>, cells wait at START for your click; real cells decide by themselves (even cells lacking <i>CLN3</i> still pass START, just at a larger size, because Bck2 — an activator, not a cyclin — can switch on the G1/S genes instead). After <i>CLN3</i> the cells cycle on their own but at reduced game speed, and a tap pushes one cell further through its cycle; real cells never wait for a tap. Time is compressed: 1 s of play ≈ 10 min.',
     live: () => [['State', CELL_STATE[c.st] || c.st], ['Cycle progress', c.st === 'G1' ? Math.round(c.p * 100) + ' % of G1' : c.st === 'bud' ? Math.round(c.bp * 100) + ' % of bud growth' : '—'], ['Diameter', (2 * c.r).toFixed(1) + ' µm'], ['Bud scars', c.scars.length]] };
 }
 const curveInfo = { title: 'Growth curve', sub: 'log₁₀(cells) against time — the classic textbook figure, drawn by you',
@@ -382,8 +440,8 @@ const centreInfo = () => ({ title: 'Colony centre', sub: 'The oldest cells · th
 const rimInfo = () => ({ title: 'Growing rim', sub: 'Where the colony expands',
   body: 'Cells at the edge sit on fresh, sugar-rich agar and keep dividing at full speed — and they ferment the glucose to ethanol even though they are bathed in air (the Crabtree effect). Because only a band of cells near the edge and the agar keeps dividing fast, a big colony stops growing exponentially: its radius grows at a roughly constant speed.',
   facts: ['The rim is also where new mutants are most likely to take over: a mutation at the edge can form a visible wedge-shaped sector.', 'Colony shape depends on the strain: wild yeasts often make wrinkly "fluffy" colonies held together by the adhesin Flo11; most lab strains make smooth domes.'],
-  game: 'In the game the whole colony keeps growing exponentially until the sugar within reach runs out, as in a flask; a real colony soon switches to this slower, linear widening.',
-  live: () => [['Rim cells', ST[zones().rim].name], ['Local glucose', res('glc').toFixed(1) + ' mM'], ['Cell doubling', lam() > .005 ? hm(LN2 / lam()) : 'not growing'], ['Carbon source', S.phase === 'post' ? 'ethanol (respiration)' : S.phase === 'stat' ? 'none' : 'glucose (fermentation)']] });
+  game: 'In the game the whole colony keeps growing exponentially until the sugar within reach runs out, as in a flask; a real colony soon switches to this slower, linear widening. <b>Tap the colony to hurry it:</b> left alone it grows at only part of the speed its proteome allows; each tap gives a few seconds at full speed (never faster). Real cells need no tap — they always grow as fast as their food and ribosomes allow.',
+  live: () => [['Game speed', lv('CLN3') ? Math.round(pace() * 100) + ' %' + (S.push > 0 ? ' (hurried)' : ' — tap to hurry') : '—'], ['Rim cells', ST[zones().rim].name], ['Local glucose', res('glc').toFixed(1) + ' mM'], ['Cell doubling', lam() > .005 ? hm(LN2 / lam()) : 'not growing'], ['Carbon source', S.phase === 'post' ? 'ethanol (respiration)' : S.phase === 'stat' ? 'none' : 'glucose (fermentation)']] });
 const agarInfo = { title: 'Agar plate (YPD)', sub: '1 % yeast extract · 2 % peptone · 2 % glucose · ~2 % agar · 30 °C',
   body: 'Agar is a gel made from seaweed polysaccharides that yeast and most other microbes cannot eat. Nutrients dissolved in it diffuse to the colony; waste such as ethanol and CO₂ diffuses away. The colony empties its own neighbourhood much faster than diffusion can refill it.',
   facts: ['2 % glucose ≈ 110 mM.', 'A standard plate holds ~20–25 ml of medium — sugar for billions of cells. A single colony only drains a local zone around itself.', 'Ethanol made by the colony reaches tens of mM nearby; much of it later diffuses back and is eaten.'],
@@ -547,6 +605,13 @@ function drawColony(c) {
     if (cu > .03 && z.core !== z.rim) { c.globalAlpha = .5; c.setLineDash([6 * px, 5 * px]); path(cu); c.strokeStyle = INK; c.lineWidth = 1.8 * px; c.stroke(); c.setLineDash([]); c.globalAlpha = 1; }
   }
   { c.save(); c.globalAlpha = .32; D.ellipse(c, -Rc * .38, -Rc * .44, Rc * .3, Rc * .14, -.6, '#ffffff'); D.circle(c, -Rc * .08, -Rc * .62, Rc * .05, '#ffffff'); c.restore(); }   // dome highlight
+  if (growing && lv('CLN3') && colGrowing()) {                       // ⚙ tap-to-hurry: a yellow halo that swells with every tap and shrinks as the burst is used up
+    const f = S.push / PUSH_MAX, k = 1 + (6 + 10 * f + (f ? 0 : 2 * Math.sin(g.t * 3))) * px / Rc, kick = Math.max(0, 1 - (g.t - S.pushT) * 3);
+    c.save(); path(k + kick * 4 * px / Rc);
+    if (f) { c.globalAlpha = .55 + .35 * kick; c.strokeStyle = C.hi; c.lineWidth = (6 + 8 * f) * px; c.stroke(); }
+    else { c.globalAlpha = .55 + .25 * Math.sin(g.t * 3); c.setLineDash([10 * px, 8 * px]); c.lineDashOffset = -g.t * 12 * px; c.strokeStyle = '#e0a800'; c.lineWidth = 3 * px; c.stroke(); c.setLineDash([]); }
+    c.restore();
+  }
   if (growing) { path(); c.strokeStyle = INK; c.lineWidth = 9 * px; c.stroke(); path(); c.strokeStyle = bandCol; c.lineWidth = 4.5 * px; c.stroke(); }
   else { path(); c.strokeStyle = INK; c.lineWidth = 3 * px; c.stroke(); }
   lab(fmtN(S.N) + ' cells · ⌀ ' + fmtLen(2 * Rc), 0, -Rc - 18 * px, { bold: true, size: 12.5 });
@@ -736,7 +801,8 @@ CG.registerLevel({
   shopTitle: 'Genome', shopSub: 'Gene <b>programmes</b> expressed across the whole colony. Making new protein in every cell costs ATP, so programmes cost more in a bigger colony.',
   intro: `<p>Your cell from level 1 has divided. You pick up the mother and her daughter and set them on a fresh <b>agar plate</b> — a jelly with 2 % glucose (~110 mM), peptone and yeast extract — at 30 °C.</p>
     <p>In about two days these two cells will become a <b>colony</b> you can see with the naked eye: close to <b>a million cells, about 1 mm across</b>. Steer the population through every stage of the classic growth curve.</p>
-    <ul><li><b>Click cells waiting at START</b> (yellow marker) to make them bud. Later a gene automates this.</li>
+    <ul><li><b>✋ First by hand:</b> tap every cell waiting at <b>START</b> (yellow marker) to make it bud. After ${HAND_STARTS} buds you can express a gene that automates this.</li>
+    <li><b>⚙ Then automatic, but slow:</b> the colony keeps growing by itself at part speed. <b>Tap the colony</b> (or a single cell) to hurry it — each tap gives a burst of full-speed growth.</li>
     <li>Steer the <b>proteome</b> (pie chart card): how much protein each cell puts into ribosomes, metabolic enzymes or stress protection decides how fast it grows — and how well it survives.</li>
     <li>Your <b>growth curve</b> card records lag, exponential, diauxic and stationary phases as they happen.</li>
     <li><b>ATP</b> pays for gene programmes in the <b>Genome</b> panel. Click anything to learn what it really is.</li></ul>
@@ -751,6 +817,7 @@ CG.registerLevel({
     if (S.heat) s += ' · 40 °C!';
     if (S.bac && !S.bac.spores) s += ' · agar pH ' + S.pH.toFixed(1);
     if (S.dry && !S.woken) s += ' · plate drying';
+    if (S.mode === 'colony' && colGrowing() && !S.push) s += ' · ⚙ ' + Math.round(autoPace() * 100) + ' % — tap to hurry';
     return s;
   },
   clock() { const h = bioH(); return 't = ' + (h < 10 ? h.toFixed(1) : Math.round(h)) + ' h after plating · ' + Math.max(0, Math.log2((S.N + S.dead) / 2)).toFixed(1) + ' doublings'; },
@@ -760,8 +827,8 @@ CG.registerLevel({
     Object.assign(S, { E: 30, Rc: 5, mode: 'cells', phase: 'lag', N: 2, dead: 0, R: .20, sLvl: 'mid', cells: [], nextId: 0, objI: -1, objT: 0, price: {}, Q: 0, pH: 6.3, temp: 30,
       heat: false, heatDone: false, heat2Done: false, heatT: 0, heatLen: HEAT_T, heatN: 0, nk: null, nkT: 0, bac: null, bacDone: false, dry: false, dryT: 0, snf1: false, rim15: false, sigBusy: false, ye: 0, sampT: 0, curve: [], bands: [{ h: 0, ph: 'lag' }],
       camAuto: true, camLast: [0, 0], home: [0, 0], seenRim: false, seenCentre: false, inspected: false, seek: false, found: false, l1: U.rand(TAU), l2: U.rand(TAU),
-      fd: { scars: 2, alive: true, life: Math.round(U.rand(21, 29)), p: 0 },
-      stats: { starts: 0, manual: 0, divs: 0, glcUsed: 0, peakEth: 0, stolen: 0, heatDead: 0, atp: 0, allocClicks: 0 },
+      fd: { scars: 2, alive: true, life: Math.round(U.rand(21, 29)), p: 0 }, push: 0, pushT: -9, hurrySeen: false,
+      stats: { starts: 0, manual: 0, divs: 0, glcUsed: 0, peakEth: 0, stolen: 0, heatDead: 0, atp: 0, allocClicks: 0, taps: 0 },
       field: [], eField: [], speck: [] });
     for (let i = 0; i < 170; i++) S.field.push({ u: U.rand(-1, 1), v: U.rand(-1, 1), a: U.rand(TAU) });
     for (let i = 0; i < 80; i++) S.eField.push({ a: U.rand(TAU), rr: U.rand(1.05, 2.4) });
@@ -775,13 +842,32 @@ CG.registerLevel({
     /* ---- stations ---- */
     mk({ id: 'curve', name: 'Growth curve', noLabel: true, r: 1, info: curveInfo });
     const PN = { R: ['Ribosomes', 'click: +5 % ribosomes (from enzymes)', clickR], E: ['Metabolic enzymes', 'click: +5 % enzymes (from ribosomes)', clickE], S: ['Stress proteins', 'click: cycle medium → low → high', clickS], Q: ['Housekeeping proteins', 'fixed share', null] };
-    for (const k of ['R', 'E', 'S', 'Q']) mk({ id: 'p' + k, name: PN[k][0], tip: PN[k][1], noLabel: true, hidden: true, r: 1,
-      ready: () => adviceNow() === 'p' + k, onClick: PN[k][2] ? () => PN[k][2]() : null, info: () => protInfo(k) });
-    mk({ id: 'centre', name: 'Colony centre', short: 'centre', hidden: true, r: 5, ready: () => g.obj.i === 8 && !S.seenCentre, onClick: () => { S.seenCentre = true; g.learn('c_gradients'); }, info: centreInfo });
-    mk({ id: 'rim', name: 'Growing rim', short: 'Growing rim', upgrade: 'HXT', hidden: true, r: 2, ready: () => g.obj.i === 8 && !S.seenRim, onClick: () => { S.seenRim = true; g.learn('c_gradients'); }, info: rimInfo });
-    mk({ id: 'agar', name: 'Agar plate (YPD, 2 % glucose)', short: 'agar (2 % glucose)', r: 2, info: agarInfo, ready: () => g.obj.i === 16 && !S.woken, onClick: () => { if (g.obj.i === 16 && !S.woken) wake(); } });
+    /* proteome slices: the "!" marks the advised slice; every tap on R / E / S changes the split and floats the new doubling time.
+       Housekeeping (Q) is a fixed share: info only, no tap action. */
+    const PW = { R: whyR, E: whyE, S: () => '' };
+    for (const k of ['R', 'E', 'S', 'Q']) mk(Object.assign({ id: 'p' + k, name: PN[k][0], tip: PN[k][1], noLabel: true, hidden: true, r: 1, info: () => protInfo(k) },
+      PN[k][2] ? { ready: () => adviceNow() === 'p' + k && !PW[k](), why: PW[k], onClick: () => PN[k][2]() } : {}));
+    /* centre and rim are part of the colony: a tap there hurries growth like any tap on the colony, or (when it is not growing) reads out the zone */
+    const zoneTap = (s, zone, seenKey) => {
+      const first = !S[seenKey]; if (first) { S[seenKey] = true; g.learn('c_gradients'); }
+      if (hurryColony(s.x, s.y)) return;
+      if (first || zone === 'core') g.floatText(s.x, s.y - 18 * g.px, (zone === 'core' ? 'centre: ' : 'rim: ') + ST[zones()[zone]].name, C.atp);
+    };
+    mk({ id: 'centre', name: 'Colony centre', short: 'centre', hidden: true, r: 5, ready: () => g.obj.i === 8 && !S.seenCentre,
+      why: () => colWhy(), onClick: s => zoneTap(s, 'core', 'seenCentre'), info: centreInfo });
+    /* the rim is the colony's ⚙ machine: its tag shows the stored full-speed burst; a tap hurries growth (so does a tap anywhere on the colony) */
+    mk({ id: 'rim', name: 'Growing rim', short: 'Growing rim', upgrade: 'CLN3', hidden: true, r: 2, ready: () => g.obj.i === 8 && !S.seenRim,
+      mode: () => 'auto', canHurry: () => colGrowing() && S.push < PUSH_MAX - .5, why: () => colWhy(),
+      onClick: s => zoneTap(s, 'rim', 'seenRim'), info: rimInfo });
+    /* the agar: in step 17 a tap drips glucose onto it; otherwise a tap reads out what is in it */
+    mk({ id: 'agar', name: 'Agar plate (YPD, 2 % glucose)', short: 'agar (2 % glucose)', r: 2, info: agarInfo, ready: () => g.obj.i === 16 && !S.woken,
+      why: () => S.woken ? 'glucose already added' : '',
+      onClick: s => {
+        if (g.obj.i === 16 && !S.woken) { wake(); g.floatText(s.x, s.y - 18 * g.px, '+' + G0 + ' mM glucose', C.glucose); return; }
+        g.floatText(s.x, s.y - 18 * g.px, 'glucose ' + res('glc').toFixed(res('glc') < 10 ? 1 : 0) + ' mM · ethanol ' + Math.round(res('eth')) + ' mM', C.atp);
+      } });
     mk({ id: 'sig', name: 'Nutrient signalling in a cell', tip: 'Snf1 · Mig1 · Rim15', noLabel: true, hidden: true, r: 2,
-      ready: () => !S.sigBusy && ((S.phase === 'diauxic' && !S.snf1) || (S.phase === 'stat' && !S.rim15)), onClick: sigClick, info: sigInfo });
+      ready: sigReady, why: sigWhy, onClick: sigClick, info: sigInfo });
     mk({ id: 'bac', name: 'Bacillus subtilis colony', short: 'Bacillus', upgrade: 'PMA', hidden: true, r: 5, info: bacInfo });
 
     /* ---- founders ---- */
@@ -794,16 +880,16 @@ CG.registerLevel({
     /* the diauxic programmes need time: transcription, translation and new mitochondria take two to three hours */
     const expressLater = (_, it) => g.after(18, () => { g.shop.grant(it.id); g.toast('<i>' + it.gene + '</i> is now expressed.', 'good'); });
     add({ id: 'CLN3', gene: 'CLN3', title: 'G1 cyclin: automatic START', group: 'Cell cycle', cost: () => ({ atp: 40 }),
-      req: () => g.obj.i >= 3 ? true : 'Try START by hand first (step 4)',
-      desc: 'Cln3–Cdk1 phosphorylates the inhibitor Whi5 once a cell is big enough, so every cell passes START <b>on its own</b>.',
+      req: handLock,
+      desc: 'Cln3–Cdk1 phosphorylates the inhibitor Whi5 once a cell is big enough, so every cell passes START <b>on its own</b> — slowly at first; tap cells or the colony to hurry.',
       onGrant: () => { for (const c of S.cells) if (c.st === 'ready') startBud(c, false); g.toast('Cells now commit to division by themselves. (Real <i>CLN3</i> overexpression also makes cells pass START at a smaller size.)', 'good'); } });
     add({ id: 'SFP', gene: 'SFP1 · IFH1', title: 'Ribosome-biogenesis programme', group: 'Growth', cost: () => ({ atp: 300 }),
       req: () => g.obj.i >= 5 ? true : 'Unlocks at step 6',
-      desc: 'Activators of the ~140 ribosomal-protein genes and ~200 ribosome-biogenesis genes. Raises the maximum ribosome share from 25 % to <b>40 %</b>.',
+      desc: 'Activators of the ~140 ribosomal-protein genes and ~200 ribosome-biogenesis genes. Raises the maximum ribosome share from 25 % to <b>40 %</b>. (Game: the colony also runs faster on its own — less tapping needed.)',
       onGrant: () => g.toast('Ribosomes can now take up to 40 % of the proteome — if the enzymes can keep up.', 'good') });
     add({ id: 'HXT', gene: 'HXT1 · HXT3', title: 'Low-affinity glucose transporters', group: 'Growth', cost: () => ({ atp: 1500 }),
       req: () => g.obj.i >= 9 ? true : 'Unlocks at step 10',
-      desc: 'High-capacity hexose transporters, induced when the glucose sensor Rgt2 signals the repressor Rgt1 off. Real cells on 2 % glucose already make them; here you buy extra: <b>+15 % nutrient supply</b> while glucose lasts.' });
+      desc: 'High-capacity hexose transporters, induced when the glucose sensor Rgt2 signals the repressor Rgt1 off. Real cells on 2 % glucose already make them; here you express extra: <b>+15 % nutrient supply</b> while glucose lasts. (Game: the colony also runs faster on its own — less tapping needed.)' });
     add({ id: 'SIR2', gene: 'SIR2', title: 'Extra sirtuin: longer replicative life', group: 'Ageing', cost: () => ({ atp: 2500 }),
       req: () => g.obj.i >= 9 ? true : 'Unlocks at step 10',
       desc: 'An extra copy of SIR2 silences the rDNA and cuts the formation of toxic rDNA circles: mothers live <b>~30 % longer</b>. Watch what that does for the colony as a whole.',
@@ -837,16 +923,16 @@ CG.registerLevel({
         hint: 'Click the <b>founder</b> (yellow marker) and read about her in the info card. Count her bud scars.', check: () => S.inspected },
       { text: 'Pass START: tap a cell with a marker', why: 'A cell that has grown big enough in G1 can commit to division. Here, you make that call.',
         hint: 'When a cell is big enough it waits at <b>START</b> (yellow marker). Click it: a bud appears right next to its last bud scar.', check: () => S.stats.starts >= 1 },
-      { text: 'Grow to 16 cells', why: 'Keep clicking cells at START. Mothers are ready again quickly; small daughters need longer.',
-        hint: 'Click every cell with a yellow marker. Watch the <b>growth curve</b> climb in steps: 2 → 4 → 8 → 16.',
-        check: () => S.N >= 16, progress: () => [Math.min(16, Math.floor(S.N)), 16], onDone: () => g.learn('c_growth') },
-      { text: 'Express <i>CLN3</i>: automatic START', why: 'Buy <i>CLN3</i> in the bar below (or 🧬 Genome): cells then pass START on their own.',
+      { text: 'Pass START by hand ×' + HAND_STARTS, why: 'Learn the cycle before a gene automates it. Mothers are ready again quickly; small daughters need longer.',
+        hint: 'Tap every cell with a yellow marker. Watch the <b>growth curve</b> climb in steps: 2 → 4 → 8 → 16.',
+        check: () => S.stats.manual >= HAND_STARTS, progress: () => [Math.min(HAND_STARTS, S.stats.manual), HAND_STARTS], onDone: () => g.learn('c_growth') },
+      { text: 'Express <i>CLN3</i>: automatic START', why: 'Express <i>CLN3</i> from the bar below (or 🧬 Genome): cells then pass START on their own — slowly; tap them to hurry.',
         hint: 'Open the <b>Genome</b> panel and express <i>CLN3</i> (40 ATP).', check: () => lv('CLN3') >= 1 },
-      { text: 'More ribosomes: doubling time ≤ 2 h', why: 'Tap the tan <b>ribosome</b> slice of the proteome pie.', target: 'pR',
+      { text: 'More ribosomes: doubling time ≤ 2 h', why: 'Tap the tan <b>ribosome</b> slice of the proteome pie.', target: 'pR',   // dropped once the split is right (see update)
         hint: 'Growth is limited by how much protein ribosomes can make. Click the <b>ribosome slice</b> of the proteome pie to give them a bigger share.',
         onStart: () => g.learn('c_growthlaw'), check: () => S.phase !== 'lag' && lam() >= LN2 / 2 - 1e-6, progress: () => pct(lam(), LN2 / 2) },
       { text: 'Grow a microcolony of 64 cells', why: 'Each doubling doubles the colony. Watch the scale bar as the view zooms out.',
-        hint: 'Cells now divide by themselves — two more doublings. Meanwhile, can you find the founder among her descendants?', check: () => S.mode === 'colony', progress: () => [Math.min(64, Math.floor(S.N)), 64],
+        hint: 'Cells now divide by themselves, slowly — <b>tap a cell</b> to push it through its cycle. Two more doublings. Meanwhile, can you find the founder among her descendants?', check: () => S.mode === 'colony', progress: () => [Math.min(64, Math.floor(S.N)), 64],
         onStart: () => { S.seek = true; g.obj.addSide({ id: 'seek', text: 'Find the founder among her descendants', hint: 'She is the <b>biggest</b> cell, with the most bud scars: mothers grow a little with every division.',
           check: () => S.found, onDone: () => g.toast('Found her: ' + S.fd.scars + ' bud scars already. Every daughter you see started with none.', 'good') }); },
         onDone: () => { g.obj.removeSide('seek'); g.learn('c_ageing'); } },
@@ -854,13 +940,13 @@ CG.registerLevel({
         hint: 'Express <i>SFP1 · IFH1</i>, then tune the pie: the bar marked <b>limits growth</b> tells you which side is the bottleneck. Lower stress to <b>low</b>, raise ribosomes until the two bars meet.',
         check: () => lv('SFP') >= 1 && lam() >= LN2 / 1.75 - 1e-6, progress: () => [(lv('SFP') >= 1) + (lam() >= LN2 / 1.75 - 1e-6), 2] },
       { text: 'Grow to 2,000 cells', why: 'The colony piles up into a dome; from above you see only its top layer.',
-        hint: 'Zoom in (scroll wheel, or pinch on a touch screen) to see single cells in the colony.', check: () => S.N >= 2000, progress: () => [Math.min(2000, Math.floor(S.N)), 2000] },
+        hint: '<b>Tap the colony</b> (⚙ growing rim) to hurry it: each tap is a burst of full-speed growth. Zoom in (scroll or pinch) to see single cells.', check: () => S.N >= 2000, progress: () => [Math.min(2000, Math.floor(S.N)), 2000] },
       { text: 'Inspect the colony rim and its centre', why: 'Click both and compare what the cells are doing.',
         hint: 'Click the <b>growing rim</b> and the <b>colony centre</b>. Food reaches them very differently.', check: () => S.seenRim && S.seenCentre, progress: () => [S.seenRim + S.seenCentre, 2] },
       { text: 'Grow to 100,000 cells', why: 'Watch the ethanol counter: the colony ferments glucose even with air all around — the Crabtree effect.',
-        hint: 'Exponential growth: every doubling adds as many cells as all previous doublings together. Ethanol piles up in the agar.',
+        hint: 'Exponential growth: every doubling adds as many cells as all previous doublings together. Keep tapping the colony to hurry it; ethanol piles up in the agar.',
         onStart: () => g.learn('c_crabtree'), check: () => S.N >= 1e5 || S.phase !== 'log', progress: () => [Math.round(Math.log2(Math.max(2000, S.N) / 2000) * 10), Math.round(Math.log2(50) * 10)] },
-      { text: 'Glucose runs out: activate Snf1', why: 'Wait until the glucose is gone, then tap the round signalling cell.', target: 'sig',
+      { text: 'Glucose runs out: activate Snf1', why: 'Wait until the glucose is gone, then tap the round signalling cell.',     // pointer appears when it can be tapped (see update)
         hint: 'Growth slows as glucose runs out. When the <b>signalling cell</b> gets a yellow marker, click it to activate the energy sensor Snf1.',
         check: () => S.snf1, progress: () => [Math.round(G0 - res('glc')), G0] },
       { text: 'Rewire: express <i>HAP4</i>, <i>ADR1</i>, <i>CAT8</i>', why: 'Respiration, ethanol uptake, and making sugars from 2-carbon units. Growth on ethanol needs all three.',
@@ -869,7 +955,7 @@ CG.registerLevel({
       { text: 'Rebalance for ethanol: doubling ≤ 5 h', why: 'Ethanol is a poor food. Too many ribosomes now just wait for building blocks.',
         hint: 'Check which bar <b>limits growth</b>. On ethanol the enzymes are the bottleneck: shift protein from ribosomes to <b>metabolic enzymes</b>.',
         check: () => S.phase === 'post' && lam() >= LN2 / 5, progress: () => pct(lam(), LN2 / 5) },
-      { text: 'Ethanol is gone: activate Rim15', why: 'Slow respiratory growth uses up the ethanol. Then the cell signals for quiescence.', target: 'sig',
+      { text: 'Ethanol is gone: activate Rim15', why: 'Slow respiratory growth uses up the ethanol. Then the cell signals for quiescence.',
         hint: 'Wait for the ethanol to run out, then click the <b>signalling cell</b> again.', check: () => S.rim15, progress: () => [Math.round(Math.max(0, S.stats.peakEth - res('eth'))), Math.round(S.stats.peakEth) || 1] },
       { text: 'Prepare for quiescence (≥ 75 % in G0)', why: 'Express <i>TPS1·TPS2</i> and <i>GSY2·GLG1</i>, and set stress proteins to <b>high</b>.',
         hint: 'Stock up trehalose and glycogen and switch the proteome to protection. Cells become dense, unbudded, stress-proof G0 cells.',
@@ -889,6 +975,11 @@ CG.registerLevel({
   },
 
   testBot() {},
+  onClick(_, wx, wy) {                                     // a tap anywhere on the growing colony hurries it (⚙), or says why it cannot
+    if (S.mode === 'colony' && Math.hypot(wx, wy) <= S.Rc * 1.08 && !hurryColony(wx, wy)) {
+      const w = colWhy(); if (w) { g.floatText(wx, wy - 18 * g.px, w, '#ff8a80'); CG.sfx('bad'); }
+    }
+  },
 
   update(_, dt) {
     if (g.obj.i !== S.objI) { S.objI = g.obj.i; S.objT = 0; } else S.objT += dt;
@@ -958,9 +1049,15 @@ CG.registerLevel({
     for (const k of ['R', 'E', 'S', 'Q']) st['p' + k].hidden = i < 4;
     st.centre.hidden = st.rim.hidden = S.mode !== 'colony';
     st.centre.x = 0; st.centre.y = 0; st.centre.r = Rc * .35;
-    st.rim.x = Math.cos(2.5) * Rc * .86; st.rim.y = Math.sin(2.5) * Rc * .86; st.rim.r = Rc * .14;
+    st.rim.x = Math.cos(2.5) * Rc * .86; st.rim.y = Math.sin(2.5) * Rc * .86; st.rim.r = Rc * .14; st.rim.progress = S.push / PUSH_MAX;
+    st.rim.short = colGrowing() ? (S.push > 0 ? 'Growing rim · hurried' : 'Growing rim · tap to hurry') : 'Growing rim';
     placeAgar();
     st.sig.hidden = !(S.mode === 'colony' && i >= 9);
+    /* guided pointers only while the thing can actually be tapped */
+    { let t = g.hintTarget;
+      if (i === 4) t = lamPot() < LN2 / 2 - 1e-6 ? 'pR' : null;
+      else if (i === 10 || i === 13) t = sigReady() ? 'sig' : null;
+      if (t !== g.hintTarget) { g.hintTarget = t; g._dirtyObj = true; } }
     st.bac.hidden = !S.bac; if (S.bac) { st.bac.x = S.bac.x; st.bac.y = S.bac.y; st.bac.r = Math.max(S.bac.R, 1); }
 
     /* ambient */
